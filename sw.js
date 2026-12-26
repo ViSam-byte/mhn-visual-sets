@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mhn-visual-sets-v2';
+const CACHE_NAME = 'mhn-visual-sets-v3';
 const APP_ASSETS = [
   './',
   './index.html',

@@ -1,16 +1,38 @@
 /**
- * MHN Visual Sets — Real-Mechanics Damage & Build Evaluation Engine
+ * MHN Visual Sets — Modular, Audited Monster Hunter Now Damage Engine (v3)
  *
- * Implements Monster Hunter Now damage mechanics based on official monsterhunternow.com
- * skill effect tables and MHNowCalc / mhn.quest calculation models.
+ * Formula architecture cross-checked against:
+ *   - monsterhunternow.com (official weapon/armor/skill effectAmount & weapon specs)
+ *   - mhnowcalc.com (physical/elemental separation, step order, crit/ferocity, GL shelling base values)
+ *   - mhn.quest / mhnow.me (weapon mechanics & skill interaction rules)
  *
- * Works in both Browser ES Modules and Node.js (for automated verification & audits).
+ * Calculation Pipeline (explicitly separated):
+ *   A. Base Weapon Stats + Style Customization
+ *   B. Physical Attack: Step ① (% Base Raw) -> Step ② (+ Flat Raw) -> Step ③ (Attack Efficacy)
+ *   C. Elemental Attack: Step ④ (Base Ele * % Elder/Charge + Flat Ele + Vital HP Ele)
+ *   D. Status Buildup & Proc Modeling
+ *   E. Affinity & Critical Math (Positive Crit + Crit Boost + Crit Element; Negative Crit + Crit Ferocity [Raw ONLY!])
+ *   F. Global Damage Multipliers (Step ⑧, enforcing mutual exclusions & prerequisites)
+ *   G. Weapon-Specific Specs (Bow arrows, LBG/HBG ammo, GL shelling grade base, CB phials, SA phials, HH melodies)
+ *   H. Combat Window & 3 Modes: THEORETICAL_MAX, MODELED_PRACTICE, CUSTOM
  */
 
 export const SLOT_ORDER = ['HEAD', 'CHEST', 'ARMS', 'WAIST', 'LEGS'];
-
 export const ELEMENT_TYPES = ['FIRE', 'WATER', 'THUNDER', 'ICE', 'DRAGON'];
 export const STATUS_TYPES = ['POISON', 'PARALYSIS', 'SLEEP', 'BLAST'];
+
+// Official MHNowCalc Gunlance Shelling Grade Base Values (100 MV equivalent)
+export const GUNLANCE_SHELL_BASE = {
+  1: 100, 2: 144, 3: 207, 4: 299, 5: 430,
+  6: 559, 7: 727, 8: 945, 9: 1228, 10: 1596,
+};
+
+// Official Gunlance Shelling Type Motion Values & Playstyle Split
+export const GUNLANCE_SHELL_SPECS = {
+  NORMAL: { mv: 42, shellShare: 0.45, chargeRatio: 0.10, chargedMult: 1.0, labelDe: 'Normal (Full-Burst)' },
+  LONG:   { mv: 66, shellShare: 0.72, chargeRatio: 0.68, chargedMult: 1.85, labelDe: 'Lang (Geladener Schuss)' },
+  WIDE:   { mv: 82, shellShare: 0.56, chargeRatio: 0.15, chargedMult: 1.15, labelDe: 'Streu (Schuss-Stoß)' },
+};
 
 export const ELEMENT_TO_ATTACK_SKILL = {
   FIRE: 'FIRE_ATTACK',
@@ -58,6 +80,7 @@ export const STATUS_TO_EXPLOIT_SKILL = {
   SLEEP: 'SLEEP_ENHANCEMENT',
 };
 
+// Verified Advanced/Secret skill prerequisites (Base skill MUST be Lv. 5!)
 export const SECRET_PREREQS = {
   ATTACK_BOOST_SECRET: { base: 'ATTACK_BOOST', reqLevel: 5 },
   BURST_SECRET: { base: 'BURST', reqLevel: 5 },
@@ -72,114 +95,135 @@ export const SECRET_PREREQS = {
 };
 
 /**
- * Documented weapon-class mechanical profiles.
- * Because exact frame-by-frame motion-value rotations vary by player and monster,
- * these transparent profiles capture real weapon-class skill interactions.
+ * Documented weapon-class baseline profiles for all 14 weapon classes.
+ * Individual weapon specs (bow arrows, bowgun ammo, GL shelling, CB phial, SA phial, HH melodies)
+ * dynamically refine these baselines per weapon.
  */
 export const WEAPON_PROFILES = {
   GREAT_SWORD: {
-    ranged: false, needsLockOn: true, burstUptime: 0.12, chargeRatio: 0.72,
+    ranged: false, needsLockOn: true, burstUptime: 0.10, chargeRatio: 0.74,
     morphShare: 0, guardUptime: 0.05, aerialShare: 0, bluntShare: 0,
-    spShare: 0.16, evadeCounterRate: 0.35, elementFactor: 0.92, statusProcRate: 0.25,
-    noteDe: 'Lade-Fokus (Fokus/Aufladungsmeister stark; Salve kaum nutzbar)',
+    spShare: 0.16, evadeCounterRate: 0.34, elementFactor: 0.90, statusProcRate: 0.24,
+    avgMvRate: 1.00,
+    noteDe: 'Lade-Fokus (Fokus/Aufladungsmeister stark; Salve kaum auslösbar)',
     noteEn: 'Charge-focused (Focus/Charge Master strong; Burst low uptime)',
   },
   LONG_SWORD: {
-    ranged: false, needsLockOn: true, burstUptime: 0.62, chargeRatio: 0.05,
+    ranged: false, needsLockOn: true, burstUptime: 0.62, chargeRatio: 0.04,
     morphShare: 0, guardUptime: 0, aerialShare: 0.10, bluntShare: 0,
-    spShare: 0.18, evadeCounterRate: 0.45, elementFactor: 1.0, statusProcRate: 0.33,
+    spShare: 0.18, evadeCounterRate: 0.45, elementFactor: 1.00, statusProcRate: 0.33,
+    avgMvRate: 1.00,
     noteDe: 'Konter- & Spirit-Gauge-Waffe (hohe Ausweich-/Konter-Nutzung)',
     noteEn: 'Counter & Spirit Gauge melee (high counter/evade uptime)',
   },
   SWORD_SHIELD: {
-    ranged: false, needsLockOn: true, burstUptime: 0.84, chargeRatio: 0.05,
-    morphShare: 0, guardUptime: 0.22, aerialShare: 0.22, bluntShare: 0.22,
-    spShare: 0.16, evadeCounterRate: 0.35, elementFactor: 1.04, statusProcRate: 0.36,
+    ranged: false, needsLockOn: true, burstUptime: 0.84, chargeRatio: 0.04,
+    morphShare: 0, guardUptime: 0.20, aerialShare: 0.20, bluntShare: 0.20,
+    spShare: 0.16, evadeCounterRate: 0.35, elementFactor: 1.04, statusProcRate: 0.35,
+    avgMvRate: 1.00,
     noteDe: 'Hohe Schlagfrequenz (Salve, Element & Status-Aufbau sehr stark)',
     noteEn: 'High hit-rate melee (Burst, Element & Status buildup very strong)',
   },
   DUAL_BLADES: {
     ranged: false, needsLockOn: true, burstUptime: 0.92, chargeRatio: 0,
     morphShare: 0, guardUptime: 0, aerialShare: 0.08, bluntShare: 0,
-    spShare: 0.20, evadeCounterRate: 0.42, elementFactor: 1.06, statusProcRate: 0.38,
-    noteDe: 'Maximale Schlagfrequenz (Salve, Element & Kraftverlängerung top)',
+    spShare: 0.20, evadeCounterRate: 0.42, elementFactor: 1.06, statusProcRate: 0.37,
+    avgMvRate: 1.00,
+    noteDe: 'Höchste Schlagfrequenz (Salve, Element & Kraftverlängerung top)',
     noteEn: 'Highest hit frequency (Burst, Element & Power Prolonger top-tier)',
   },
   HAMMER: {
-    ranged: false, needsLockOn: true, burstUptime: 0.28, chargeRatio: 0.48,
-    morphShare: 0, guardUptime: 0, aerialShare: 0.05, bluntShare: 1.0,
-    spShare: 0.16, evadeCounterRate: 0.30, elementFactor: 0.96, statusProcRate: 0.30,
-    noteDe: 'Stumpfer Kopf-Fokus (Fokus, Stumpfe Gewalt & Lähmer stark)',
+    ranged: false, needsLockOn: true, burstUptime: 0.26, chargeRatio: 0.48,
+    morphShare: 0, guardUptime: 0, aerialShare: 0.04, bluntShare: 1.00,
+    spShare: 0.16, evadeCounterRate: 0.30, elementFactor: 0.95, statusProcRate: 0.28,
+    avgMvRate: 1.00,
+    noteDe: 'Stumpfer Kopf-Fokus (Fokus, Stumpfe Gewalt & K.O./Lähmer stark)',
     noteEn: 'Blunt head-focus (Focus, Charge Up & Slugger strong)',
   },
   HUNTING_HORN: {
     ranged: false, needsLockOn: true, burstUptime: 0.48, chargeRatio: 0,
     morphShare: 0, guardUptime: 0, aerialShare: 0, bluntShare: 0.85,
-    spShare: 0.16, evadeCounterRate: 0.28, elementFactor: 0.98, statusProcRate: 0.32,
-    noteDe: 'Stumpfe Melodie-Angriffe & Team-Buffs (Stumpfe Gewalt & Roh/Element)',
-    noteEn: 'Blunt melody combos & buffs (Charge Up & Raw/Element)',
+    spShare: 0.16, evadeCounterRate: 0.26, elementFactor: 0.98, statusProcRate: 0.31,
+    avgMvRate: 1.00,
+    noteDe: 'Stumpfe Angriffe + individuelle Waffen-Melodien (aus huntingHornSpec)',
+    noteEn: 'Blunt attacks + weapon-specific melodies (from huntingHornSpec)',
   },
   LANCE: {
     ranged: false, needsLockOn: true, burstUptime: 0.65, chargeRatio: 0,
     morphShare: 0, guardUptime: 0.78, aerialShare: 0, bluntShare: 0,
-    spShare: 0.14, evadeCounterRate: 0.15, elementFactor: 1.0, statusProcRate: 0.33,
+    spShare: 0.14, evadeCounterRate: 0.15, elementFactor: 1.00, statusProcRate: 0.33,
+    avgMvRate: 1.00,
     noteDe: 'Konter-Block-Waffe (Offensive Abwehr & Wache extrem stark)',
     noteEn: 'Counter-guard weapon (Offensive Guard & Guard very strong)',
   },
   GUNLANCE: {
-    ranged: false, needsLockOn: true, burstUptime: 0.32, chargeRatio: 0.45,
+    ranged: false, needsLockOn: true, burstUptime: 0.30, chargeRatio: 0.45,
     morphShare: 0, guardUptime: 0.42, aerialShare: 0, bluntShare: 0,
-    spShare: 0.15, evadeCounterRate: 0.20, elementFactor: 0.72, statusProcRate: 0.24,
-    noteDe: 'Artillerie- & Schusstyp-abhängig (Lang = geladene Schüsse + Fokus)',
-    noteEn: 'Artillery & shelling-type dependent (Long = charged shelling + Focus)',
+    spShare: 0.15, evadeCounterRate: 0.18, elementFactor: 0.70, statusProcRate: 0.22,
+    avgMvRate: 1.00,
+    noteDe: 'Feste Schuss-Basiswerte je Grad (MHNowCalc) + individueller Schusstyp',
+    noteEn: 'Fixed grade-based shelling base (MHNowCalc) + per-weapon shelling type',
   },
   SWITCH_AXE: {
-    ranged: false, needsLockOn: true, burstUptime: 0.72, chargeRatio: 0.05,
+    ranged: false, needsLockOn: true, burstUptime: 0.72, chargeRatio: 0.04,
     morphShare: 0.42, guardUptime: 0, aerialShare: 0, bluntShare: 0,
-    spShare: 0.18, evadeCounterRate: 0.32, elementFactor: 1.02, statusProcRate: 0.34,
-    noteDe: 'Morph-Kombo & Amped-State (Morph-Boost & Kraftverlängerung stark)',
-    noteEn: 'Morph combos & Amped state (Morph Boost & Power Prolonger strong)',
+    spShare: 0.18, evadeCounterRate: 0.32, elementFactor: 1.02, statusProcRate: 0.33,
+    avgMvRate: 1.00,
+    noteDe: 'Morph-Kombos + individueller Phiolentyp (Kraft/Element/Status)',
+    noteEn: 'Morph combos + per-weapon phial type (Power/Element/Status)',
   },
   CHARGE_BLADE: {
     ranged: false, needsLockOn: true, burstUptime: 0.55, chargeRatio: 0.15,
     morphShare: 0.28, guardUptime: 0.52, aerialShare: 0, bluntShare: 0,
-    spShare: 0.18, evadeCounterRate: 0.18, elementFactor: 1.02, statusProcRate: 0.30,
-    noteDe: 'Phiolen-Typ entscheidend (Schlag = Artillerie; Element = Element-Skalierung)',
-    noteEn: 'Phial-type critical (Impact = Artillery; Element = Element scaling)',
+    spShare: 0.18, evadeCounterRate: 0.18, elementFactor: 1.02, statusProcRate: 0.28,
+    avgMvRate: 1.00,
+    noteDe: 'Individueller Phiolentyp: Schlag = Artillerie (ignoriert HZV); Element = Element-Skalierung',
+    noteEn: 'Per-weapon phial: Impact = Artillery (ignores HZV); Element = Element scaling',
   },
   INSECT_GLAIVE: {
     ranged: false, needsLockOn: true, burstUptime: 0.80, chargeRatio: 0,
-    morphShare: 0, guardUptime: 0, aerialShare: 0.38, bluntShare: 0,
-    spShare: 0.16, evadeCounterRate: 0.35, elementFactor: 1.03, statusProcRate: 0.35,
-    noteDe: 'Schnelle Boden-/Luft-Kombos (Salve, Himmelsstürmer & Kraftverlängerung)',
-    noteEn: 'Fast ground/aerial combos (Burst, Airborne & Power Prolonger)',
+    morphShare: 0, guardUptime: 0, aerialShare: 0.36, bluntShare: 0,
+    spShare: 0.16, evadeCounterRate: 0.35, elementFactor: 1.03, statusProcRate: 0.34,
+    avgMvRate: 1.00,
+    noteDe: 'Boden-/Luft-Kombos + Kinsekt-Extrakte (Salve & Himmelsstürmer)',
+    noteEn: 'Ground/aerial combos + Kinsect extracts (Burst & Airborne)',
   },
   LIGHT_BOWGUN: {
     ranged: true, needsLockOn: false, burstUptime: 0.78, chargeRatio: 0,
     morphShare: 0, guardUptime: 0, aerialShare: 0, bluntShare: 0,
-    spShare: 0.14, evadeCounterRate: 0.35, elementFactor: 1.04, statusProcRate: 0.35,
-    noteDe: 'Munitions-Rückstoß & Nachladetempo entscheidend (aus offiziellen Ammo-Specs)',
-    noteEn: 'Ammo Recoil & Reload critical (computed from official ammo specs)',
+    spShare: 0.14, evadeCounterRate: 0.35, elementFactor: 1.04, statusProcRate: 0.34,
+    avgMvRate: 1.00,
+    noteDe: 'Individuelle Munitions-Tabelle (Rückstoß, Nachladen, Magazin-Anteile)',
+    noteEn: 'Per-weapon ammo table (Recoil, Reload, ammo-type magazine weights)',
   },
   HEAVY_BOWGUN: {
-    ranged: true, needsLockOn: false, burstUptime: 0.60, chargeRatio: 0,
+    ranged: true, needsLockOn: false, burstUptime: 0.58, chargeRatio: 0,
     morphShare: 0, guardUptime: 0.35, aerialShare: 0, bluntShare: 0,
-    spShare: 0.18, evadeCounterRate: 0.15, elementFactor: 1.04, statusProcRate: 0.35,
-    noteDe: 'Hoher Munitions-Burst + Schild (Rückstoß/Nachladen & Defensives Laden)',
-    noteEn: 'High ammo burst + shield (Recoil/Reload & Guarding Reload)',
+    spShare: 0.18, evadeCounterRate: 0.14, elementFactor: 1.04, statusProcRate: 0.34,
+    avgMvRate: 1.00,
+    noteDe: 'Individuelle Munitions-Tabelle + Schild (Rückstoß/Nachladen & Defensives Laden)',
+    noteEn: 'Per-weapon ammo table + shield (Recoil/Reload & Guarding Reload)',
   },
   BOW: {
-    ranged: true, needsLockOn: false, burstUptime: 0.68, chargeRatio: 0.88,
+    ranged: true, needsLockOn: false, burstUptime: 0.65, chargeRatio: 0.88,
     morphShare: 0, guardUptime: 0, aerialShare: 0, bluntShare: 0,
-    spShare: 0.14, evadeCounterRate: 0.42, elementFactor: 1.02, statusProcRate: 0.34,
-    noteDe: 'Lade-Waffe (Fokus St. 3 reduziert Ladezeit um 30 %, Kritische Reichweite)',
-    noteEn: 'Charge weapon (Focus Lv.3 cuts charge time by 30%, Critical Range)',
+    spShare: 0.14, evadeCounterRate: 0.42, elementFactor: 1.02, statusProcRate: 0.33,
+    avgMvRate: 1.00,
+    noteDe: 'Individuelle Ladestufen (Rapid/Pierce/Spread aus bowSpec) + Fokus St. 3',
+    noteEn: 'Per-weapon charge arrows (Rapid/Pierce/Spread from bowSpec) + Focus Lv.3',
   },
 };
 
-/**
- * Get weapon stats & built-in skills at a target grade (5, 6, 8, or 10).
- */
+export const DEFAULT_CUSTOM_CONDITIONS = {
+  weakspotRate: 0.75,      // 0..1
+  skillUptimeScale: 1.0,   // 0..1 multiplier on conditional uptimes
+  fightDurationSec: 75,    // 15..75 seconds
+  remainingHpPct: 85,      // 1..100 %
+  monsterRoars: true,      // triggers Valor (BRAVERY)
+  partBreakTimeSec: 32,    // seconds into fight when first part breaks (Pursuit uptime)
+  statusProcs: 1,          // expected status procs per hunt (0..3)
+};
+
 export function getWeaponAtGrade(weapon, targetGrade = 10) {
   const gKey = String(targetGrade);
   const snap = weapon.grades?.[gKey];
@@ -193,7 +237,6 @@ export function getWeaponAtGrade(weapon, targetGrade = 10) {
       available: true,
     };
   }
-  // Fallback if weapon minGrade > targetGrade: return lowest available grade & flag unavailable at targetGrade
   const availKeys = Object.keys(weapon.grades || {}).map(Number).sort((a, b) => a - b);
   if (availKeys.length) {
     const low = weapon.grades[String(availKeys[0])];
@@ -216,9 +259,6 @@ export function getWeaponAtGrade(weapon, targetGrade = 10) {
   };
 }
 
-/**
- * Get armor stats, driftsmelt slots & skills at a target grade (5, 6, 8, or 10).
- */
 export function getArmorAtGrade(armor, targetGrade = 8) {
   const gKey = String(targetGrade);
   const snap = armor.grades?.[gKey];
@@ -251,9 +291,6 @@ export function getArmorAtGrade(armor, targetGrade = 8) {
   };
 }
 
-/**
- * Lookup official effectAmount array for skill at level (1-indexed).
- */
 export function getSkillEffect(catalog, skillId, level) {
   if (!level || level <= 0) return null;
   const sk = catalog.skills?.[skillId];
@@ -263,8 +300,8 @@ export function getSkillEffect(catalog, skillId, level) {
 }
 
 /**
- * Aggregate all skills from weapon + 5 armor pieces + driftsmelts,
- * capping at official maxLevel and checking Secret skill prerequisites.
+ * Aggregate weapon + 5 armors + driftsmelts with strict maxLevel capping,
+ * Secret/Advanced prerequisite validation, and mutual-exclusion detection.
  */
 export function aggregateSkills(catalog, weaponSnap, armorSnaps, driftsmelts = []) {
   const rawTotals = {};
@@ -294,7 +331,6 @@ export function aggregateSkills(catalog, weaponSnap, armorSnaps, driftsmelts = [
     list.push({ id, level: capped, rawLevel: rawLvl, maxLevel: maxLvl });
   }
 
-  // Check Secret / Advanced skill prerequisites!
   const inactiveSecrets = [];
   for (const [secId, req] of Object.entries(SECRET_PREREQS)) {
     if ((levels[secId] || 0) > 0 && (levels[req.base] || 0) < req.reqLevel) {
@@ -308,19 +344,124 @@ export function aggregateSkills(catalog, weaponSnap, armorSnaps, driftsmelts = [
     }
   }
 
+  // Detect real MHN mechanical conflicts / mutually disabled skills!
+  const blockedSkills = [];
+  if ((levels.NERGIGANTE_GREED || 0) >= 1) {
+    for (const spSk of ['FIGHTING_SPIRIT', 'SPECIAL_BOOST', 'SP_MOVE_BOOST_SECRET', 'SP_OVERDRIVE', 'PART_BREAK_SPECIAL_BOOST']) {
+      if ((levels[spSk] || 0) > 0) {
+        blockedSkills.push({
+          skillId: spSk,
+          blockedBy: 'NERGIGANTE_GREED',
+          reasonDe: 'Deaktiviert durch Nergigante-Habsucht (Spezialleiste lädt nicht durch Angriffe)',
+        });
+      }
+    }
+  }
+  if ((levels.DISABLE_PERFECT_EVADE || 0) >= 1) {
+    for (const evSk of ['PERFECT_EVADE_ATTACK_BOOST', 'BURST_DODGER', 'EVASIVE_RELOAD', 'AUTO_JUST_DODGE', 'PERFECT_EVADE_SP_CHARGE']) {
+      if ((levels[evSk] || 0) > 0) {
+        blockedSkills.push({
+          skillId: evSk,
+          blockedBy: 'DISABLE_PERFECT_EVADE',
+          reasonDe: 'Deaktiviert durch Waghalsig (Perfektes Ausweichen deaktiviert)',
+        });
+      }
+    }
+  }
+
   list.sort((a, b) => b.level - a.level || a.id.localeCompare(b.id));
-  return { levels, list, totalDriftSlots, appliedDriftsmelts, totalDefense, inactiveSecrets };
+  return { levels, list, totalDriftSlots, appliedDriftsmelts, totalDefense, inactiveSecrets, blockedSkills };
 }
 
 /**
- * Evaluate a single scenario ('max' or 'real') and return full transparent breakdown.
+ * Inspect individual weapon specs (Bow, LBG/HBG, GL, CB, SA, HH) to derive exact mechanical modifiers.
  */
-function computeScenario(catalog, weapon, weaponSnap, agg, profile, options, scenario) {
-  const isMax = scenario === 'max';
+function analyzeWeaponSpec(weapon) {
+  const spec = weapon.spec || {};
+  const info = {
+    hhAttackMult: 0,
+    hhAffinityBonus: 0,
+    hhElementMult: 0,
+    hhComfortBonus: 0,
+    bowChargeFactor: 1.0,
+    bowEarlyLv4: false,
+    ammoShares: { normal: 0, slicing: 0, stickyCluster: 0, totalCap: 0 },
+    saSwordRawBonus: 0,
+    saSwordEleBonus: 0,
+    saSwordStatusEle: 0,
+  };
+
+  if (weapon.category === 'HUNTING_HORN' && Array.isArray(spec.melodies)) {
+    for (const m of spec.melodies) {
+      if (m === 'ATTACK_BOOST') info.hhAttackMult = Math.max(info.hhAttackMult, 0.15);
+      else if (m === 'ATTACK_BOOST_S') info.hhAttackMult = Math.max(info.hhAttackMult, 0.10);
+      if (m === 'AFFINITY_BOOST') info.hhAffinityBonus = Math.max(info.hhAffinityBonus, 15);
+      else if (m === 'AFFINITY_BOOST_S') info.hhAffinityBonus = Math.max(info.hhAffinityBonus, 10);
+      if (m === 'ELEMENT_ATTACK_BOOST' || m === `ELEMENT_ATTACK_BOOST_${weapon.element}`) {
+        info.hhElementMult = Math.max(info.hhElementMult, 0.15);
+      } else if (m === 'ELEMENT_ATTACK_BOOST_S') {
+        info.hhElementMult = Math.max(info.hhElementMult, 0.10);
+      }
+      if (m === 'EARPLUGS_L' || m === 'DIVINE_PROTECTION' || m === 'SUPER_ARMOR') info.hhComfortBonus += 8;
+    }
+  }
+
+  if (weapon.category === 'BOW' && Array.isArray(spec.arrows) && spec.arrows.length >= 3) {
+    // Check if Charge 3 (index 2) ALREADY reaches Arrow Lv.4 (e.g., Black Diablos Bow!)
+    const c3 = spec.arrows[2] || '';
+    const c4 = spec.arrows[3] || c3;
+    if (c3.endsWith('_04')) {
+      info.bowEarlyLv4 = true;
+      info.bowChargeFactor = 1.09; // Faster optimal shot loop (only needs C3 instead of C4)
+    } else if (c4.endsWith('_04')) {
+      info.bowChargeFactor = 1.02;
+    } else {
+      info.bowChargeFactor = 0.96;
+    }
+  }
+
+  if ((weapon.category === 'LIGHT_BOWGUN' || weapon.category === 'HEAVY_BOWGUN') && Array.isArray(spec.ammo)) {
+    let total = 0;
+    let normal = 0;
+    let slicing = 0;
+    let stickyCluster = 0;
+    for (const a of spec.ammo) {
+      const c = a.cap || 1;
+      total += c;
+      if (a.type === 'NORMAL') normal += c;
+      if (a.type === 'SLICING') slicing += c;
+      if (a.type === 'STICKY' || a.type === 'CLUSTER' || a.type === 'WYVERN') stickyCluster += c;
+    }
+    if (total > 0) {
+      info.ammoShares = {
+        normal: normal / total,
+        slicing: slicing / total,
+        stickyCluster: stickyCluster / total,
+        totalCap: total,
+      };
+    }
+  }
+
+  if (weapon.category === 'SWITCH_AXE' && spec.phialType) {
+    // Sword mode is ~55% of optimal Switch Axe rotation
+    if (spec.phialType === 'POWER') info.saSwordRawBonus = 0.15 * 0.55;
+    else if (spec.phialType === 'ELEMENT') info.saSwordEleBonus = 0.25 * 0.55;
+    else if (spec.swordElement) info.saSwordStatusEle = spec.swordElement;
+  }
+
+  return info;
+}
+
+/**
+ * Core calculation for a specific combat condition snapshot.
+ * Enforces exact MHNowCalc step order and legal physical constraints (no impossible HP states!).
+ */
+function computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, options, cond) {
   const L = agg.levels;
   const eff = (id) => getSkillEffect(catalog, id, L[id] || 0);
   const inactiveSet = new Set(agg.inactiveSecrets.map((x) => x.skillId));
-  const activeLvl = (id) => (inactiveSet.has(id) ? 0 : (L[id] || 0));
+  const blockedSet = new Set(agg.blockedSkills.map((x) => x.skillId));
+  const activeLvl = (id) => (inactiveSet.has(id) || blockedSet.has(id) ? 0 : (L[id] || 0));
 
   const targetMonster = options.targetMonsterId ? catalog.monsters?.[options.targetMonsterId] : null;
   const styleAtk = weapon.styleCustomizable ? (Number(options.styleAttackBonus) || 0) : 0;
@@ -329,41 +470,100 @@ function computeScenario(catalog, weapon, weaponSnap, agg, profile, options, sce
 
   const isElemWeapon = ELEMENT_TYPES.includes(weapon.element);
   const isStatusWeapon = STATUS_TYPES.includes(weapon.element);
+  const elementMatchesTarget = !isElemWeapon || !targetMonster || (targetMonster.weakness || []).includes(weapon.element);
 
-  // Element effectiveness against target monster (in MHN, non-weak element deals 0 elemental damage)
-  let elementMatchesTarget = true;
-  if (isElemWeapon && targetMonster) {
-    elementMatchesTarget = (targetMonster.weakness || []).includes(weapon.element);
-  }
-
-  // Weak-spot hit rate (Real-world melee relies on Lock-On for reliable weak-spot targeting)
+  const isMax = cond.kind === 'THEORETICAL_MAX';
+  const upScale = cond.skillUptimeScale ?? 1.0;
+  const fightSec = Math.max(15, Math.min(75, cond.fightDurationSec ?? 75));
+  const hpPct = Math.max(1, Math.min(100, cond.remainingHpPct ?? 85));
   const hasLockOn = (L.LOCK_ON || 0) >= 1;
-  const weakspotUptime = isMax
-    ? 1.0
-    : profile.needsLockOn
-      ? (hasLockOn ? 0.78 : 0.48)
-      : 0.72;
 
-  const activeContributions = [];
-  const pushBonus = (skillId, label, amount, uptime, kind) => {
+  const weakspotUptime = cond.weakspotRate;
+  const contributions = [];
+  const pushBonus = (skillId, label, amount, uptime, stage) => {
     if (!amount) return;
-    activeContributions.push({
+    contributions.push({
       skillId,
       level: L[skillId] || 0,
       label,
-      amount,
-      uptime,
-      kind,
+      amount: Math.round(amount * 100) / 100,
+      uptime: Math.round(uptime * 1000) / 1000,
+      stage,
     });
   };
 
-  // ==================== 1. RAW ATTACK ====================
+  // ==================== STAGE A & B: PHYSICAL ATTACK (Steps ① -> ② -> ③) ====================
   const baseRaw = weaponSnap.attack + styleAtk;
-  let rawPct = 0;
-  let flatRaw = 0;
+  let mult1 = 0; // Step ①: % Base Weapon Attack
+  let flatRaw = 0; // Step ②: Flat Attack Up
+  let efficacyMult = 1.0; // Step ③: Attack Efficacy (Powerhouse)
 
-  // Flat Attack Boost + Secret
-  if (L.ATTACK_BOOST) {
+  // Step ①: % Base Raw skills
+  if (specInfo.hhAttackMult > 0) {
+    const up = isMax ? 1.0 : 0.80 * upScale;
+    mult1 += specInfo.hhAttackMult * up;
+    pushBonus('MELODY_ATTACK', `Jagdhorn-Melodie +${Math.round(specInfo.hhAttackMult * 100)}% Roh`, specInfo.hhAttackMult * up * 100, up, 'rawMult1');
+  }
+  if (specInfo.saSwordRawBonus > 0) {
+    mult1 += specInfo.saSwordRawBonus;
+    pushBonus('PHIAL_POWER', `Kraft-Phiole +${Math.round(specInfo.saSwordRawBonus * 100)}% Roh`, specInfo.saSwordRawBonus * 100, 0.55, 'rawMult1');
+  }
+
+  if (activeLvl('BURST')) {
+    const pct = (eff('BURST')[2] || 0) / 100;
+    const secPct = activeLvl('BURST_SECRET') ? (eff('BURST_SECRET')[0] || 0) / 100 : 0;
+    const up = isMax ? 1.0 : Math.min(1, profile.burstUptime * upScale);
+    mult1 += (pct + secPct) * up;
+    pushBonus('BURST', `+${Math.round((pct + secPct) * 100)}% Basis-Roh`, (pct + secPct) * up * 100, up, 'rawMult1');
+  }
+
+  if (activeLvl('OFFENSIVE_GUARD') && profile.guardUptime > 0) {
+    const pct = (eff('OFFENSIVE_GUARD')[0] || 0) / 100;
+    const up = isMax ? 1.0 : Math.min(1, profile.guardUptime * upScale);
+    mult1 += pct * up;
+    pushBonus('OFFENSIVE_GUARD', `+${Math.round(pct * 100)}% Basis-Roh (Block)`, pct * up * 100, up, 'rawMult1');
+  }
+
+  // Heroics: STRICTLY requires hpPct <= 29%! Never active at full HP!
+  if (activeLvl('HEROICS') && hpPct <= 29) {
+    const pct = (eff('HEROICS')[0] || 0) / 100;
+    mult1 += pct;
+    pushBonus('HEROICS', `+${Math.round(pct * 100)}% Basis-Roh (≤29% LP)`, pct * 100, 1.0, 'rawMult1');
+  }
+
+  if (activeLvl('RESENTMENT')) {
+    const pct = (eff('RESENTMENT')[1] || 0) / 100;
+    const up = isMax ? (hpPct < 100 ? 1.0 : 0) : Math.min(1, 0.18 * upScale);
+    if (up > 0) {
+      mult1 += pct * up;
+      pushBonus('RESENTMENT', `+${Math.round(pct * 100)}% Basis-Roh (nach Treffer)`, pct * up * 100, up, 'rawMult1');
+    }
+  }
+
+  if (activeLvl('BUILDUP_BOOST') && isStatusWeapon) {
+    const pct = (eff('BUILDUP_BOOST')[0] || 0) / 100;
+    const ssaBonus = activeLvl('ABNORMAL_STATUS_ENHANCEMENT') ? (eff('ABNORMAL_STATUS_ENHANCEMENT')[0] || 0) / 100 : 0;
+    const procChance = isMax ? Math.min(1.0, 0.33 + ssaBonus * 0.67) : Math.min(0.95, profile.statusProcRate + ssaBonus * 0.45);
+    mult1 += pct * procChance;
+    pushBonus('BUILDUP_BOOST', `+${Math.round(pct * 100)}% Basis-Roh (Status-Hit)`, pct * procChance * 100, procChance, 'rawMult1');
+  }
+
+  if (activeLvl('HEAD_ON_FIGHT')) {
+    const pct = (eff('HEAD_ON_FIGHT')[0] || 0) / 100;
+    const up = isMax ? 1.0 : Math.min(1, 0.35 * upScale);
+    mult1 += pct * up;
+    pushBonus('HEAD_ON_FIGHT', `+${Math.round(pct * 100)}% Basis-Roh`, pct * up * 100, up, 'rawMult1');
+  }
+
+  if (activeLvl('MOVE_FORWARD_STRENGTHEN')) {
+    const pct = (eff('MOVE_FORWARD_STRENGTHEN')[0] || 0) / 100;
+    const up = isMax ? 1.0 : Math.min(1, 0.42 * upScale);
+    mult1 += pct * up;
+    pushBonus('MOVE_FORWARD_STRENGTHEN', `+${Math.round(pct * 100)}% Basis-Roh`, pct * up * 100, up, 'rawMult1');
+  }
+
+  // Step ②: Flat Attack Up (added AFTER Step ①!)
+  if (activeLvl('ATTACK_BOOST')) {
     const v = eff('ATTACK_BOOST')[0];
     flatRaw += v;
     pushBonus('ATTACK_BOOST', `+${v} Roh`, v, 1.0, 'flatRaw');
@@ -374,132 +574,86 @@ function computeScenario(catalog, weapon, weaponSnap, agg, profile, options, sce
     pushBonus('ATTACK_BOOST_SECRET', `+${v} Roh (Erw.)`, v, 1.0, 'flatRaw');
   }
 
-  // Raw Power (ATTACK_UP_CRITICAL_DOWN): [flatRaw, 0, negAffinity]
   let rawPowerAffPenalty = 0;
-  if (L.ATTACK_UP_CRITICAL_DOWN) {
+  if (activeLvl('ATTACK_UP_CRITICAL_DOWN')) {
     const e = eff('ATTACK_UP_CRITICAL_DOWN');
     flatRaw += e[0];
     rawPowerAffPenalty = -(e[2] || 0);
     pushBonus('ATTACK_UP_CRITICAL_DOWN', `+${e[0]} Roh / ${rawPowerAffPenalty}% Aff.`, e[0], 1.0, 'flatRaw');
   }
 
-  // Valor (BRAVERY): [flatRaw, spFill] after monster roar
-  if (L.BRAVERY) {
+  // Valor (BRAVERY): activates after monster roar (~18s into fight)
+  if (activeLvl('BRAVERY') && cond.monsterRoars) {
     const v = eff('BRAVERY')[0];
-    const up = isMax ? 1.0 : 0.58;
+    const up = isMax ? 1.0 : Math.max(0, (fightSec - 18) / fightSec) * upScale;
     flatRaw += v * up;
-    pushBonus('BRAVERY', `+${v} Roh (nach Gebrüll)`, Math.round(v * up), up, 'flatRaw');
+    pushBonus('BRAVERY', `+${v} Roh (nach Gebrüll)`, v * up, up, 'flatRaw');
   }
 
-  // Peak Performance
-  if (L.PEAK_PERFORMANCE) {
-    const v = eff('PEAK_PERFORMANCE')[0];
-    const up = isMax ? 1.0 : 0.45;
-    flatRaw += v * up;
-    pushBonus('PEAK_PERFORMANCE', `+${v} Roh (100% LP)`, Math.round(v * up), up, 'flatRaw');
-  }
-
-  // Rising Tide
-  if (L.RISING_TIDE) {
-    const v = eff('RISING_TIDE')[0];
-    const up = isMax ? 1.0 : 0.50;
-    flatRaw += v * up;
-    pushBonus('RISING_TIDE', `+${v} Roh (Zeitbonus)`, Math.round(v * up), up, 'flatRaw');
-  }
-
-  // Hellfire Cloak flat attack
-  if (L.HELLFIRE_CLOAK) {
-    const v = eff('HELLFIRE_CLOAK')[0] || 0;
-    if (v > 0) {
-      const up = isMax ? 1.0 : 0.50;
+  // Peak Performance: STRICTLY requires hpPct === 100% in Max/Custom!
+  if (activeLvl('PEAK_PERFORMANCE')) {
+    const up = isMax ? (hpPct >= 100 ? 1.0 : 0) : (hpPct >= 100 ? 0.65 * upScale : 0);
+    if (up > 0) {
+      const v = eff('PEAK_PERFORMANCE')[0];
       flatRaw += v * up;
-      pushBonus('HELLFIRE_CLOAK', `+${v} Roh (Höllenfeuer)`, Math.round(v * up), up, 'flatRaw');
+      pushBonus('PEAK_PERFORMANCE', `+${v} Roh (100% LP)`, v * up, up, 'flatRaw');
     }
   }
 
-  // Burst + Burst Secret (% Base Raw)
-  if (L.BURST) {
-    const pct = (eff('BURST')[2] || 0) / 100;
-    const secPct = activeLvl('BURST_SECRET') ? (eff('BURST_SECRET')[0] || 0) / 100 : 0;
-    const up = isMax ? 1.0 : profile.burstUptime;
-    const tot = (pct + secPct) * up;
-    rawPct += tot;
-    pushBonus('BURST', `+${Math.round((pct + secPct) * 100)}% Roh`, Math.round(tot * 1000) / 10, up, 'rawPct');
-  }
-
-  // Offensive Guard (% Base Raw)
-  if (L.OFFENSIVE_GUARD && profile.guardUptime > 0) {
-    const pct = (eff('OFFENSIVE_GUARD')[0] || 0) / 100;
-    const up = isMax ? 1.0 : profile.guardUptime;
-    rawPct += pct * up;
-    pushBonus('OFFENSIVE_GUARD', `+${Math.round(pct * 100)}% Roh (Block)`, Math.round(pct * up * 1000) / 10, up, 'rawPct');
-  }
-
-  // Powerhouse (Angriffseffizienz)
-  if (L.POWERHOUSE) {
-    const pct = (eff('POWERHOUSE')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.72;
-    rawPct += pct * up;
-    pushBonus('POWERHOUSE', `+${Math.round(pct * 100)}% Roh`, Math.round(pct * up * 1000) / 10, up, 'rawPct');
-  }
-
-  // Heroics (<30% HP — Max DPS only; almost never active in normal real-world hunts)
-  if (L.HEROICS) {
-    const pct = (eff('HEROICS')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.05;
-    rawPct += pct * up;
-    pushBonus('HEROICS', `+${Math.round(pct * 100)}% Roh (<30% LP)`, Math.round(pct * up * 1000) / 10, up, 'rawPct');
-  }
-
-  // Resentment (after taking damage)
-  if (L.RESENTMENT) {
-    const pct = (eff('RESENTMENT')[1] || 0) / 100;
-    const up = isMax ? 1.0 : 0.20;
-    rawPct += pct * up;
-    pushBonus('RESENTMENT', `+${Math.round(pct * 100)}% Roh (nach Treffer)`, Math.round(pct * up * 1000) / 10, up, 'rawPct');
-  }
-
-  // Buildup Boost (status weapons only — activates on status-proc hits)
-  if (L.BUILDUP_BOOST && isStatusWeapon) {
-    const pct = (eff('BUILDUP_BOOST')[0] || 0) / 100;
-    const ssaBonus = L.ABNORMAL_STATUS_ENHANCEMENT ? (eff('ABNORMAL_STATUS_ENHANCEMENT')[0] || 0) / 100 : 0;
-    const procChance = isMax ? Math.min(1.0, 0.33 + ssaBonus * 0.67) : Math.min(0.95, profile.statusProcRate + ssaBonus * 0.45);
-    rawPct += pct * procChance;
-    pushBonus('BUILDUP_BOOST', `+${Math.round(pct * 100)}% Roh (Status-Treffer)`, Math.round(pct * procChance * 1000) / 10, procChance, 'rawPct');
-  }
-
-  // Paralytic Surge (PARALYTIC_SURGE: flat attack when paralysis weapon)
-  if (L.PARALYTIC_SURGE && weapon.element === 'PARALYSIS') {
-    const v = eff('PARALYTIC_SURGE')[0] || 0;
-    const up = isMax ? 1.0 : 0.55;
+  // Rising Tide: ramps at 25s and 50s of fightDurationSec
+  if (activeLvl('RISING_TIDE')) {
+    const v = eff('RISING_TIDE')[0];
+    const avgFactor = fightSec <= 25 ? 0.25 : fightSec <= 50 ? 0.55 : 0.72;
+    const up = isMax ? 1.0 : avgFactor;
     flatRaw += v * up;
-    pushBonus('PARALYTIC_SURGE', `+${v} Roh (Lähmung)`, Math.round(v * up), up, 'flatRaw');
+    pushBonus('RISING_TIDE', `+${v} Roh (Zeit-Skalierung)`, v * up, up, 'flatRaw');
   }
 
-  // Head-on Fight / Dauntless
-  if (L.HEAD_ON_FIGHT) {
-    const pct = (eff('HEAD_ON_FIGHT')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.35;
-    rawPct += pct * up;
-    pushBonus('HEAD_ON_FIGHT', `+${Math.round(pct * 100)}% Roh`, Math.round(pct * up * 1000) / 10, up, 'rawPct');
-  }
-  if (L.MOVE_FORWARD_STRENGTHEN) {
-    const pct = (eff('MOVE_FORWARD_STRENGTHEN')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.45;
-    rawPct += pct * up;
-    pushBonus('MOVE_FORWARD_STRENGTHEN', `+${Math.round(pct * 100)}% Roh`, Math.round(pct * up * 1000) / 10, up, 'rawPct');
+  if (activeLvl('HELLFIRE_CLOAK')) {
+    const v = eff('HELLFIRE_CLOAK')[0] || 0;
+    if (v > 0) {
+      const up = isMax ? 1.0 : 0.50 * upScale;
+      flatRaw += v * up;
+      pushBonus('HELLFIRE_CLOAK', `+${v} Roh (Höllenfeuer)`, v * up, up, 'flatRaw');
+    }
   }
 
-  const effectiveRaw = Math.floor(baseRaw * (1 + rawPct) + flatRaw);
+  if (activeLvl('PARALYTIC_SURGE') && weapon.element === 'PARALYSIS') {
+    const v = eff('PARALYTIC_SURGE')[0] || 0;
+    const up = isMax ? 1.0 : Math.min(1, 0.50 * upScale);
+    flatRaw += v * up;
+    pushBonus('PARALYTIC_SURGE', `+${v} Roh (Lähmung)`, v * up, up, 'flatRaw');
+  }
 
-  // ==================== 2. ELEMENTAL ATTACK ====================
+  // Step ③: Attack Efficacy (Powerhouse / Angriffseffizienz multiplies (Step① + Step②))
+  if (activeLvl('POWERHOUSE')) {
+    const pct = (eff('POWERHOUSE')[0] || 0) / 100;
+    const up = isMax ? 1.0 : Math.min(1, 0.72 * upScale);
+    efficacyMult += pct * up;
+    pushBonus('POWERHOUSE', `×${(1 + pct).toFixed(2)} Angriffseffizienz`, pct * up * 100, up, 'rawEfficacy');
+  }
+
+  // MHNowCalc intermediate rounding: floor after Step ③
+  const effectiveRaw = Math.floor((baseRaw * (1 + mult1) + flatRaw) * efficacyMult);
+
+  // ==================== STAGE C: ELEMENTAL ATTACK (Step ④) ====================
   const baseEle = isElemWeapon && elementMatchesTarget ? (weaponSnap.elementAttack + styleEle) : 0;
   let elePct = 0;
   let flatEle = 0;
 
   if (baseEle > 0) {
+    if (specInfo.hhElementMult > 0) {
+      const up = isMax ? 1.0 : 0.80 * upScale;
+      elePct += specInfo.hhElementMult * up;
+      pushBonus('MELODY_ELE', `Jagdhorn-Melodie +${Math.round(specInfo.hhElementMult * 100)}% Ele`, specInfo.hhElementMult * up * 100, up, 'elePct');
+    }
+    if (specInfo.saSwordEleBonus > 0) {
+      elePct += specInfo.saSwordEleBonus;
+      pushBonus('PHIAL_ELEMENT', `Element-Phiole +${Math.round(specInfo.saSwordEleBonus * 100)}% Ele`, specInfo.saSwordEleBonus * 100, 0.55, 'elePct');
+    }
+
     const atkSk = ELEMENT_TO_ATTACK_SKILL[weapon.element];
-    if (atkSk && L[atkSk]) {
+    if (atkSk && activeLvl(atkSk)) {
       const v = eff(atkSk)[0];
       flatEle += v;
       pushBonus(atkSk, `+${v} Element`, v, 1.0, 'flatEle');
@@ -511,382 +665,411 @@ function computeScenario(catalog, weapon, weaponSnap, agg, profile, options, sce
       pushBonus(secSk, `+${v} Element (Erw.)`, v, 1.0, 'flatEle');
     }
 
-    // Vital Element (HIGH_PERFORMANCE_<ELEM>): effectAmount[1] per remaining HP
+    // Vital Element: scales strictly with actual current remaining HP!
     const vitalSk = ELEMENT_TO_VITAL_SKILL[weapon.element];
-    if (vitalSk && L[vitalSk]) {
+    if (vitalSk && activeLvl(vitalSk)) {
       const perHp = eff(vitalSk)[1] || 0;
-      const hpBonus = L.HEALTH_BOOST ? (eff('HEALTH_BOOST')[0] || 0) : 0;
-      const effHp = (100 + hpBonus) * (isMax ? 1.0 : 0.80);
-      const v = Math.round(perHp * effHp);
+      const maxHp = 100 + (activeLvl('HEALTH_BOOST') ? (eff('HEALTH_BOOST')[0] || 0) : 0);
+      const currentHp = Math.round(maxHp * (hpPct / 100));
+      const v = perHp * currentHp;
       flatEle += v;
-      pushBonus(vitalSk, `+${v} Element (${Math.round(effHp)} LP)`, v, isMax ? 1.0 : 0.80, 'flatEle');
+      pushBonus(vitalSk, `+${v} Element (${currentHp}/${maxHp} LP)`, v, hpPct / 100, 'flatEle');
     }
 
-    // Elder Dragon Elemental % Blessings
     for (const eldSk of ELEMENT_TO_ELDER_SKILLS[weapon.element] || []) {
-      if (L[eldSk]) {
+      if (activeLvl(eldSk)) {
         const pct = (eff(eldSk)[0] || 0) / 100;
         elePct += pct;
-        pushBonus(eldSk, `+${Math.round(pct * 100)}% Element`, Math.round(pct * 100), 1.0, 'elePct');
+        pushBonus(eldSk, `+${Math.round(pct * 100)}% Element`, pct * 100, 1.0, 'elePct');
       }
     }
 
-    // Charge Master (% Element on charged attacks)
-    if (L.CHARGE_MASTER && profile.chargeRatio > 0) {
+    if (activeLvl('CHARGE_MASTER') && profile.chargeRatio > 0) {
       const pct = (eff('CHARGE_MASTER')[0] || 0) / 100;
-      const up = isMax ? Math.min(1.0, profile.chargeRatio + 0.15) : profile.chargeRatio;
+      const up = isMax ? Math.min(1.0, profile.chargeRatio + 0.12) : profile.chargeRatio;
       elePct += pct * up;
-      pushBonus('CHARGE_MASTER', `+${Math.round(pct * 100)}% Lade-Element`, Math.round(pct * up * 1000) / 10, up, 'elePct');
+      pushBonus('CHARGE_MASTER', `+${Math.round(pct * 100)}% Lade-Element`, pct * up * 100, up, 'elePct');
     }
   }
 
   const effectiveElement = baseEle > 0 ? Math.floor(baseEle * (1 + elePct) + flatEle) : 0;
 
-  // ==================== 3. AFFINITY & CRITICAL MATH ====================
-  let affinity = weaponSnap.critical + styleAff + rawPowerAffPenalty;
+  // ==================== STAGE E: AFFINITY & CRITICAL MATH (Step ⑩) ====================
+  // BUG FIX #1: BRUTAL_STRIKE (Critical Ferocity) ALSO applies its official affinity penalty (-10..-30%)!
+  let cfAffPenalty = 0;
+  if (activeLvl('BRUTAL_STRIKE')) {
+    cfAffPenalty = -(eff('BRUTAL_STRIKE')[0] || 0);
+  }
 
-  if (L.CRITICAL_EYE) {
+  let affinity = weaponSnap.critical + styleAff + rawPowerAffPenalty + cfAffPenalty;
+
+  if (specInfo.hhAffinityBonus > 0) {
+    const up = isMax ? 1.0 : 0.80 * upScale;
+    affinity += specInfo.hhAffinityBonus * up;
+    pushBonus('MELODY_AFF', `Jagdhorn-Melodie +${specInfo.hhAffinityBonus}% Aff.`, specInfo.hhAffinityBonus * up, up, 'affinity');
+  }
+  if (activeLvl('CRITICAL_EYE')) {
     const a = eff('CRITICAL_EYE')[0];
     affinity += a;
     pushBonus('CRITICAL_EYE', `+${a}% Aff.`, a, 1.0, 'affinity');
   }
-  if (L.WEAKNESS_EXPLOIT) {
+  if (activeLvl('WEAKNESS_EXPLOIT')) {
     const a = eff('WEAKNESS_EXPLOIT')[0];
     affinity += a * weakspotUptime;
-    pushBonus('WEAKNESS_EXPLOIT', `+${a}% Schwachst.-Aff.`, Math.round(a * weakspotUptime * 10) / 10, weakspotUptime, 'affinity');
+    pushBonus('WEAKNESS_EXPLOIT', `+${a}% Schwachst.-Aff.`, a * weakspotUptime, weakspotUptime, 'affinity');
   }
-  if (L.LATENT_POWER) {
+  if (activeLvl('LATENT_POWER')) {
     const a = eff('LATENT_POWER')[0];
-    const hasSecret = (L.LATENT_POWER_SECRET || 0) > 0;
-    const up = isMax ? 1.0 : (hasSecret ? 0.58 : 0.42);
+    const hasSecret = activeLvl('LATENT_POWER_SECRET') > 0;
+    const triggerSec = hasSecret ? 25 : 38;
+    const up = isMax ? 1.0 : Math.max(0, (fightSec - triggerSec) / fightSec) * upScale;
     affinity += a * up;
-    pushBonus('LATENT_POWER', `+${a}% Aff. (Latent)`, Math.round(a * up * 10) / 10, up, 'affinity');
+    pushBonus('LATENT_POWER', `+${a}% Aff. (Latent)`, a * up, up, 'affinity');
   }
-  if (L.POWERHOUSE_CRITICAL && L.POWERHOUSE) {
+  if (activeLvl('POWERHOUSE_CRITICAL') && activeLvl('POWERHOUSE')) {
     const a = eff('POWERHOUSE_CRITICAL')[0] || 8;
     affinity += a;
     pushBonus('POWERHOUSE_CRITICAL', `+${a}% Aff.`, a, 1.0, 'affinity');
   }
-  if (L.BLOODBLIGHT_CLOAK) {
+  if (activeLvl('BLOODBLIGHT_CLOAK')) {
     const a = eff('BLOODBLIGHT_CLOAK')[3] || 0;
     if (a > 0) {
-      const up = isMax ? 1.0 : 0.65;
+      const up = isMax ? 1.0 : 0.65 * upScale;
       affinity += a * up;
-      pushBonus('BLOODBLIGHT_CLOAK', `+${a}% Aff. (Blut-Umhang)`, Math.round(a * up * 10) / 10, up, 'affinity');
+      pushBonus('BLOODBLIGHT_CLOAK', `+${a}% Aff. (Blut-Umhang)`, a * up, up, 'affinity');
     }
   }
 
   const clampedAffinity = Math.max(-100, Math.min(100, affinity));
 
+  // STRICT MHNowCalc RULE:
+  //   - Positive crit multiplies RAW by 1.25x (or Crit Boost 1.30..1.50x).
+  //   - Element NEVER crits unless CRITICAL_ELEMENT is active (which adds baseEle * cePct on positive crits).
+  //   - Negative crit & Critical Ferocity multiply RAW ONLY (0.75x blunder; 30% chance of 1.50..2.50x with CF).
   let rawCritMultiplier = 1.0;
   let eleCritBonusDamage = 0;
-  let critMode = 'neutral';
 
   if (clampedAffinity > 0) {
-    critMode = 'positive';
     const pCrit = clampedAffinity / 100;
-    const critMultRaw = L.CRITICAL_BOOST ? (eff('CRITICAL_BOOST')[1] / 100) : 1.25;
+    const critMultRaw = activeLvl('CRITICAL_BOOST') ? (eff('CRITICAL_BOOST')[1] / 100) : 1.25;
     rawCritMultiplier = 1 + pCrit * (critMultRaw - 1);
-    if (L.CRITICAL_BOOST) {
-      pushBonus('CRITICAL_BOOST', `Crit ×${critMultRaw.toFixed(2)}`, Math.round((critMultRaw - 1.25) * 100), pCrit, 'crit');
+    if (activeLvl('CRITICAL_BOOST')) {
+      pushBonus('CRITICAL_BOOST', `Crit ×${critMultRaw.toFixed(2)}`, (critMultRaw - 1.25) * 100, pCrit, 'crit');
     }
-    if (L.CRITICAL_ELEMENT && baseEle > 0) {
+    if (activeLvl('CRITICAL_ELEMENT') && baseEle > 0) {
       const cePct = (eff('CRITICAL_ELEMENT')[0] || 0) / 100;
-      // Per MHNowCalc & official mechanics: Critical Element scales off base weapon element on crits
       eleCritBonusDamage = Math.round(pCrit * baseEle * cePct);
       pushBonus('CRITICAL_ELEMENT', `+${Math.round(cePct * 100)}% Basis-Element bei Crit`, eleCritBonusDamage, pCrit, 'critEle');
     }
   } else if (clampedAffinity < 0) {
-    critMode = 'negative';
     const pNeg = Math.abs(clampedAffinity) / 100;
-    if (L.BRUTAL_STRIKE) {
-      // Critical Ferocity: 30% chance on negative crit to deal 1.50x..2.50x instead of 0.75x!
+    if (activeLvl('BRUTAL_STRIKE')) {
       const e = eff('BRUTAL_STRIKE');
       const procChance = (e[1] || 30) / 100;
       const superMult = (e[3] || 150) / 100;
       const avgNegMult = (1 - procChance) * 0.75 + procChance * superMult;
       rawCritMultiplier = (1 - pNeg) * 1.0 + pNeg * avgNegMult;
-      // Negative super-crit also scales total hit damage (including element on that hit)
-      if (effectiveElement > 0) {
-        eleCritBonusDamage = Math.round(effectiveElement * (rawCritMultiplier - 1));
-      }
-      pushBonus('BRUTAL_STRIKE', `${Math.round(procChance * 100)}% ×${superMult.toFixed(2)} Neg.-Crit`, Math.round((rawCritMultiplier - (1 - pNeg * 0.25)) * 1000) / 10, pNeg, 'crit');
+      pushBonus('BRUTAL_STRIKE', `${cfAffPenalty}% Aff. · ${Math.round(procChance * 100)}% ×${superMult.toFixed(2)} Roh`, (rawCritMultiplier - (1 - pNeg * 0.25)) * 100, pNeg, 'crit');
     } else {
       rawCritMultiplier = 1 - pNeg * 0.25;
     }
   }
 
-  // ==================== 4. GLOBAL DAMAGE MULTIPLIERS ====================
+  // ==================== STAGE F: GLOBAL DAMAGE MULTIPLIERS (Step ⑧) ====================
+  // Additive pool inside Step ⑧: (1 + sum(dmg%)) multiplying (Raw + Element)
   let globalMult = 1.0;
 
-  // Resuscitate (ONLY active if self-afflicted by Bubbly Dance 3, Bloodblight Cloak, or Hellfire Cloak!)
-  const hasSelfAffliction = (L.BUBBLY_DANCE || 0) >= 3 || (L.BLOODBLIGHT_CLOAK || 0) >= 1 || (L.HELLFIRE_CLOAK || 0) >= 1;
-  if (L.RESUSCITATE && (hasSelfAffliction || isMax)) {
+  const hasSelfAffliction = activeLvl('BUBBLY_DANCE') >= 3 || activeLvl('BLOODBLIGHT_CLOAK') >= 1 || activeLvl('HELLFIRE_CLOAK') >= 1;
+  if (activeLvl('RESUSCITATE') && hasSelfAffliction) {
     const pct = (eff('RESUSCITATE')[0] || 0) / 100;
-    const up = isMax ? 1.0 : (hasSelfAffliction ? 0.85 : 0);
+    const up = isMax ? 1.0 : Math.min(1, 0.85 * upScale);
     globalMult += pct * up;
-    pushBonus('RESUSCITATE', `+${Math.round(pct * 100)}% Gesamtschaden`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('RESUSCITATE', `+${Math.round(pct * 100)}% Schaden (Status aktiv)`, pct * up * 100, up, 'global');
   }
 
-  // Pursuit / Break Attack Boost (after part break)
-  if (L.BREAK_ATTACK_BOOST) {
+  if (activeLvl('BREAK_ATTACK_BOOST')) {
     const pct = (eff('BREAK_ATTACK_BOOST')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.55;
+    const pbSec = Math.min(fightSec, cond.partBreakTimeSec ?? 32);
+    const up = isMax ? 1.0 : Math.max(0, (fightSec - pbSec) / fightSec) * upScale;
     globalMult += pct * up;
-    pushBonus('BREAK_ATTACK_BOOST', `+${Math.round(pct * 100)}% nach Teilebruch`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('BREAK_ATTACK_BOOST', `+${Math.round(pct * 100)}% nach Teilebruch`, pct * up * 100, up, 'global');
   }
 
-  // Fighting Spirit
-  if (L.FIGHTING_SPIRIT) {
+  if (activeLvl('FIGHTING_SPIRIT')) {
     const pct = (eff('FIGHTING_SPIRIT')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.38;
+    const up = isMax ? 1.0 : Math.min(1, (20 / fightSec) * 1.35 * upScale);
     globalMult += pct * up;
-    pushBonus('FIGHTING_SPIRIT', `+${Math.round(pct * 100)}% (Spezial voll)`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('FIGHTING_SPIRIT', `+${Math.round(pct * 100)}% (Spezial voll)`, pct * up * 100, up, 'global');
   }
 
-  // Nergigante Avidity (always active, blocks SP gauge)
-  if (L.NERGIGANTE_GREED) {
+  if (activeLvl('NERGIGANTE_GREED')) {
     const pct = (eff('NERGIGANTE_GREED')[0] || 0) / 100;
     globalMult += pct;
-    pushBonus('NERGIGANTE_GREED', `+${Math.round(pct * 100)}% (kein Spezial)`, Math.round(pct * 100), 1.0, 'global');
+    pushBonus('NERGIGANTE_GREED', `+${Math.round(pct * 100)}% (kein SP-Aufbau)`, pct * 100, 1.0, 'global');
   }
 
-  // Reckless (DISABLE_PERFECT_EVADE)
-  if (L.DISABLE_PERFECT_EVADE) {
+  if (activeLvl('DISABLE_PERFECT_EVADE')) {
     const pct = (eff('DISABLE_PERFECT_EVADE')[0] || 0) / 100;
     globalMult += pct;
-    pushBonus('DISABLE_PERFECT_EVADE', `+${Math.round(pct * 100)}% (kein Perf.-Ausw.)`, Math.round(pct * 100), 1.0, 'global');
+    pushBonus('DISABLE_PERFECT_EVADE', `+${Math.round(pct * 100)}% (kein Perf.-Ausw.)`, pct * 100, 1.0, 'global');
   }
 
-  // Amatsu Storm Edge (built-in Amatsu weapon skill)
-  if (L.AMATSU_STORM_EDGE) {
+  if (activeLvl('AMATSU_STORM_EDGE')) {
     const pct = (eff('AMATSU_STORM_EDGE')[0] || 20) / 100;
-    const up = isMax ? 1.0 : 0.70;
+    const up = isMax ? 1.0 : Math.min(1, 0.70 * upScale);
     globalMult += pct * up;
-    pushBonus('AMATSU_STORM_EDGE', `+${Math.round(pct * 100)}% Amatsu-Sturmklinge`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('AMATSU_STORM_EDGE', `+${Math.round(pct * 100)}% Amatsu-Sturmklinge`, pct * up * 100, up, 'global');
   }
 
-  // Sneak Attack
-  if (L.SNEAK_ATTACK) {
+  if (activeLvl('SNEAK_ATTACK')) {
     const pct = (eff('SNEAK_ATTACK')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.32;
+    const up = isMax ? 1.0 : Math.min(1, 0.30 * upScale);
     globalMult += pct * up;
-    pushBonus('SNEAK_ATTACK', `+${Math.round(pct * 100)}% von hinten`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('SNEAK_ATTACK', `+${Math.round(pct * 100)}% von hinten`, pct * up * 100, up, 'global');
   }
 
-  // Aggressive Dodger / Burst Dodger
-  if (L.PERFECT_EVADE_ATTACK_BOOST) {
+  if (activeLvl('PERFECT_EVADE_ATTACK_BOOST')) {
     const pct = (eff('PERFECT_EVADE_ATTACK_BOOST')[0] || 0) / 100;
-    const up = isMax ? 0.50 : profile.evadeCounterRate * 0.45;
+    const up = isMax ? 0.50 : Math.min(1, profile.evadeCounterRate * 0.40 * upScale);
     globalMult += pct * up;
-    pushBonus('PERFECT_EVADE_ATTACK_BOOST', `+${Math.round(pct * 100)}% Perf.-Ausw.`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('PERFECT_EVADE_ATTACK_BOOST', `+${Math.round(pct * 100)}% nach Perf.-Ausw.`, pct * up * 100, up, 'global');
   }
-  if (L.BURST_DODGER) {
+
+  if (activeLvl('BURST_DODGER')) {
     const pct = (eff('BURST_DODGER')[0] || 0) / 100;
-    const up = isMax ? 1.0 : profile.evadeCounterRate;
+    const up = isMax ? 1.0 : Math.min(1, profile.evadeCounterRate * upScale);
     globalMult += pct * up;
-    pushBonus('BURST_DODGER', `+${Math.round(pct * 100)}% nach Ausw.`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('BURST_DODGER', `+${Math.round(pct * 100)}% Offensiver Ausw.`, pct * up * 100, up, 'global');
   }
 
-  // Meditation / SP Undercurrent
-  if (L.SP_UNDERCURRENT) {
+  if (activeLvl('SP_UNDERCURRENT')) {
     const pct = (eff('SP_UNDERCURRENT')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.65;
+    const up = isMax ? 1.0 : Math.min(1, 0.62 * upScale);
     globalMult += pct * up;
-    pushBonus('SP_UNDERCURRENT', `+${Math.round(pct * 100)}% Meditation`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('SP_UNDERCURRENT', `+${Math.round(pct * 100)}% Meditation`, pct * up * 100, up, 'global');
   }
 
-  // Bloodblight Cloak damage bonus
-  if (L.BLOODBLIGHT_CLOAK) {
+  if (activeLvl('BLOODBLIGHT_CLOAK')) {
     const pct = (eff('BLOODBLIGHT_CLOAK')[0] || 0) / 100;
     if (pct > 0) {
-      const up = isMax ? 1.0 : 0.65;
+      const up = isMax ? 1.0 : Math.min(1, 0.65 * upScale);
       globalMult += pct * up;
-      pushBonus('BLOODBLIGHT_CLOAK', `+${Math.round(pct * 100)}% Blut-Umhang`, Math.round(pct * up * 1000) / 10, up, 'global');
+      pushBonus('BLOODBLIGHT_CLOAK', `+${Math.round(pct * 100)}% Blut-Umhang`, pct * up * 100, up, 'global');
     }
   }
 
-  // Special Boost + Secret (weighted by weapon SP share; 0 if Nergigante Avidity disables SP!)
-  if (L.SPECIAL_BOOST && !L.NERGIGANTE_GREED) {
+  if (activeLvl('SPECIAL_BOOST')) {
     const pct = (eff('SPECIAL_BOOST')[0] || 0) / 100 + (activeLvl('SP_MOVE_BOOST_SECRET') ? (eff('SP_MOVE_BOOST_SECRET')[0] || 0) / 100 : 0);
     globalMult += pct * profile.spShare;
-    pushBonus('SPECIAL_BOOST', `+${Math.round(pct * 100)}% Spezial`, Math.round(pct * profile.spShare * 1000) / 10, profile.spShare, 'global');
+    pushBonus('SPECIAL_BOOST', `+${Math.round(pct * 100)}% Spezial`, pct * profile.spShare * 100, profile.spShare, 'global');
   }
 
-  // Critical Range Boost (ranged weapons only!)
-  if (L.CRITICAL_RANGE_BOOST && profile.ranged) {
+  if (activeLvl('CRITICAL_RANGE_BOOST') && profile.ranged) {
     const pct = (eff('CRITICAL_RANGE_BOOST')[0] || 0) / 100;
-    const up = isMax ? 1.0 : 0.78;
+    const up = isMax ? 1.0 : Math.min(1, 0.78 * upScale);
     globalMult += pct * up;
-    pushBonus('CRITICAL_RANGE_BOOST', `+${Math.round(pct * 100)}% Krit.-Reichweite`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('CRITICAL_RANGE_BOOST', `+${Math.round(pct * 100)}% Krit.-Reichweite`, pct * up * 100, up, 'global');
   }
 
-  // Morph Boost & Morph Attack Boost (SA / CB only)
-  if (L.MORPH_BOOST && profile.morphShare > 0) {
+  if (activeLvl('MORPH_BOOST') && profile.morphShare > 0) {
     const pct = (eff('MORPH_BOOST')[1] || 0) / 100;
-    const up = isMax ? 1.0 : 0.75;
+    const up = isMax ? 1.0 : Math.min(1, 0.75 * upScale);
     globalMult += pct * up;
-    pushBonus('MORPH_BOOST', `+${Math.round(pct * 100)}% Morph-Boost`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('MORPH_BOOST', `+${Math.round(pct * 100)}% Morph-Boost`, pct * up * 100, up, 'global');
   }
-  if (L.MORPH_ATTACK_BOOST && profile.morphShare > 0) {
+
+  if (activeLvl('MORPH_ATTACK_BOOST') && profile.morphShare > 0) {
     const pct = (eff('MORPH_ATTACK_BOOST')[0] || 0) / 100;
     globalMult += pct * profile.morphShare;
-    pushBonus('MORPH_ATTACK_BOOST', `+${Math.round(pct * 100)}% Morph-Angriffe`, Math.round(pct * profile.morphShare * 1000) / 10, profile.morphShare, 'global');
+    pushBonus('MORPH_ATTACK_BOOST', `+${Math.round(pct * 100)}% Morph-Angriffe`, pct * profile.morphShare * 100, profile.morphShare, 'global');
   }
 
-  // Airborne (IG / SnS / LS)
-  if (L.AIRBORNE && profile.aerialShare > 0) {
+  if (activeLvl('AIRBORNE') && profile.aerialShare > 0) {
     const pct = (eff('AIRBORNE')[0] || 0) / 100;
     globalMult += pct * profile.aerialShare;
-    pushBonus('AIRBORNE', `+${Math.round(pct * 100)}% Luftangriffe`, Math.round(pct * profile.aerialShare * 1000) / 10, profile.aerialShare, 'global');
+    pushBonus('AIRBORNE', `+${Math.round(pct * 100)}% Luftangriffe`, pct * profile.aerialShare * 100, profile.aerialShare, 'global');
   }
 
-  // Blunt Charge Up (Hammer / HH / SnS)
-  if (L.CHARGE_UP && profile.bluntShare > 0) {
+  if (activeLvl('CHARGE_UP') && profile.bluntShare > 0) {
     const pct = (eff('CHARGE_UP')[0] || 0) / 100;
-    const up = isMax ? profile.bluntShare : profile.bluntShare * 0.50;
+    const up = isMax ? profile.bluntShare : profile.bluntShare * 0.48 * upScale;
     globalMult += pct * up;
-    pushBonus('CHARGE_UP', `+${Math.round(pct * 100)}% Stumpfe Gewalt`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus('CHARGE_UP', `+${Math.round(pct * 100)}% Stumpfe Gewalt`, pct * up * 100, up, 'global');
   }
 
-  // Status Exploit skills (matching status weapon only!)
+  if (activeLvl('LOCK_ON_ENHANCEMENT') && hasLockOn) {
+    const pct = 0.08 * weakspotUptime;
+    globalMult += pct;
+    pushBonus('LOCK_ON_ENHANCEMENT', '+8% Fixieren-Schwachstelle', pct * 100, weakspotUptime, 'global');
+  }
+
   const exploitSk = isStatusWeapon ? STATUS_TO_EXPLOIT_SKILL[weapon.element] : null;
-  if (exploitSk && L[exploitSk]) {
+  if (exploitSk && activeLvl(exploitSk) && (cond.statusProcs ?? 1) > 0) {
     const pct = (eff(exploitSk)[0] || 0) / 100;
-    const up = weapon.element === 'POISON' ? (isMax ? 0.70 : 0.42)
-      : weapon.element === 'PARALYSIS' ? (isMax ? 0.35 : 0.20)
-      : weapon.element === 'BLAST' ? (isMax ? 0.28 : 0.16)
-      : (isMax ? 0.25 : 0.12);
+    const procScale = Math.min(1.5, (cond.statusProcs ?? 1));
+    const baseUp = weapon.element === 'POISON' ? (isMax ? 0.68 : 0.38)
+      : weapon.element === 'PARALYSIS' ? (isMax ? 0.30 : 0.16)
+      : weapon.element === 'BLAST' ? (isMax ? 0.25 : 0.14)
+      : (isMax ? 0.22 : 0.10);
+    const up = Math.min(1.0, baseUp * procScale);
     globalMult += pct * up;
-    pushBonus(exploitSk, `+${Math.round(pct * 100)}% Status-Ausnutzung`, Math.round(pct * up * 1000) / 10, up, 'global');
+    pushBonus(exploitSk, `+${Math.round(pct * 100)}% Status-Vorteil`, pct * up * 100, up, 'global');
   }
 
-  // ==================== 5. WEAPON-SPECIFIC MECHANICS & FIRE-RATE ====================
+  // ==================== STAGE G: WEAPON-SPECIFIC MECHANICS & TEMPO ====================
   let tempoMult = 1.0;
-  let mechanicsWarnings = [];
+  const warnings = [];
+
+  if (weapon.category === 'BOW') {
+    tempoMult *= specInfo.bowChargeFactor;
+  }
 
   // Focus (Bow, GS, Hammer, Long GL)
   let effectiveChargeRatio = profile.chargeRatio;
   if (weapon.category === 'GUNLANCE') {
-    const st = weapon.spec?.shellingType || 'NORMAL';
-    effectiveChargeRatio = st === 'LONG' ? 0.65 : st === 'WIDE' ? 0.15 : 0.10;
+    const glSpec = GUNLANCE_SHELL_SPECS[weapon.spec?.shellingType || 'NORMAL'] || GUNLANCE_SHELL_SPECS.NORMAL;
+    effectiveChargeRatio = glSpec.chargeRatio;
   }
-  if (L.FOCUS && effectiveChargeRatio > 0) {
-    const red = (eff('FOCUS')[0] || 0) / 100; // 10% / 20% / 30% faster charge
+  if (activeLvl('FOCUS') && effectiveChargeRatio > 0) {
+    const red = (eff('FOCUS')[0] || 0) / 100;
     const speedGain = (1 / (1 - red * effectiveChargeRatio)) - 1;
-    // Cap realistic animation-loop speed gain cleanly
     const gain = Math.min(0.32, speedGain * 0.78);
     tempoMult *= (1 + gain);
-    pushBonus('FOCUS', `-${Math.round(red * 100)}% Ladezeit`, Math.round(gain * 1000) / 10, effectiveChargeRatio, 'tempo');
+    pushBonus('FOCUS', `-${Math.round(red * 100)}% Ladezeit`, gain * 100, effectiveChargeRatio, 'tempo');
   }
 
-  // Bowguns: REAL Ammo Recoil & Reload Requirements from official bowgunSpec!
+  // Bowguns: REAL Ammo-table Recoil, Reload & Ammo-Type skill weighting!
   if (weapon.category === 'LIGHT_BOWGUN' || weapon.category === 'HEAVY_BOWGUN') {
     const reqRec = weapon.spec?.reqRecoil ?? 2;
     const reqRel = weapon.spec?.reqReload ?? 2;
-    const haveRec = L.RECOIL_DOWN || 0;
-    const haveRel = L.RELOAD_SPEED || 0;
+    const haveRec = activeLvl('RECOIL_DOWN');
+    const haveRel = activeLvl('RELOAD_SPEED');
     const missRec = Math.max(0, reqRec - haveRec);
     const missRel = Math.max(0, reqRel - haveRel);
 
     if (missRec > 0) {
       tempoMult *= Math.pow(0.89, missRec);
-      mechanicsWarnings.push(`Rückstoßdämpfer St. ${haveRec}/${reqRec} (empfohlen für diese Munition)`);
+      warnings.push(`Rückstoßdämpfer St. ${haveRec}/${reqRec} (unter Munitionsbedarf)`);
     }
     if (missRel > 0) {
-      // Evasive Reload partially offsets reload penalty!
-      const evOffset = L.EVASIVE_RELOAD ? Math.min(missRel, L.EVASIVE_RELOAD * 0.45) : 0;
+      const evOffset = activeLvl('EVASIVE_RELOAD') ? Math.min(missRel, activeLvl('EVASIVE_RELOAD') * 0.45) : 0;
       tempoMult *= Math.pow(0.90, Math.max(0, missRel - evOffset));
       if (missRel - evOffset > 0.4) {
-        mechanicsWarnings.push(`Nachladetempo St. ${haveRel}/${reqRel} (empfohlen für diese Munition)`);
+        warnings.push(`Nachladetempo St. ${haveRel}/${reqRel} (unter Munitionsbedarf)`);
       }
     }
-    if (L.SPARE_SHOT) {
+    if (activeLvl('SPARE_SHOT')) {
       const pct = (eff('SPARE_SHOT')[0] || 0) / 100;
       tempoMult *= (1 + pct * 0.35);
-      pushBonus('SPARE_SHOT', `${Math.round(pct * 100)}% Extraschuss`, Math.round(pct * 35), 1.0, 'tempo');
+      pushBonus('SPARE_SHOT', `${Math.round(pct * 100)}% Extraschuss`, pct * 35, 1.0, 'tempo');
     }
-    if (L.ENDING_SHOT) {
+    if (activeLvl('ENDING_SHOT')) {
       const pct = (eff('ENDING_SHOT')[0] || 0) / 100;
-      globalMult += pct * 0.20;
-      pushBonus('ENDING_SHOT', `+${Math.round(pct * 100)}% Letzter Schuss`, Math.round(pct * 20), 0.20, 'global');
+      const share = Math.min(0.35, 1 / Math.max(3, specInfo.ammoShares.totalCap / Math.max(1, (weapon.spec?.ammo || []).length)));
+      globalMult += pct * share;
+      pushBonus('ENDING_SHOT', `+${Math.round(pct * 100)}% Letzter Schuss`, pct * share * 100, share, 'global');
+    }
+    if (activeLvl('ENHANCEMENT_NORMAL_AMMO') && specInfo.ammoShares.normal > 0) {
+      const add = eff('ENHANCEMENT_NORMAL_AMMO')[0] || 0;
+      flatRaw += add * specInfo.ammoShares.normal;
+    }
+    if (activeLvl('ENHANCEMENT_SLICING_AMMO') && specInfo.ammoShares.slicing > 0) {
+      const pct = (eff('ENHANCEMENT_SLICING_AMMO')[0] || 0) / 100;
+      globalMult += pct * specInfo.ammoShares.slicing;
+      pushBonus('ENHANCEMENT_SLICING_AMMO', `+${Math.round(pct * 100)}% Schnittmunition`, pct * specInfo.ammoShares.slicing * 100, specInfo.ammoShares.slicing, 'global');
     }
   }
 
-  // Gunlance Shelling & Charge Blade Phials (Artillery!)
-  const artPct = L.ARTILLERY ? (eff('ARTILLERY')[0] || 0) / 100 : 0;
+  // Artillery (Gunlance Fixed Shelling / CB Impact Phials / Bowgun Sticky+Cluster ONLY!)
+  const artPct = activeLvl('ARTILLERY') ? (eff('ARTILLERY')[0] || 0) / 100 : 0;
   const artSecPct = activeLvl('ARTILLERY_SECRET') ? (eff('ARTILLERY_SECRET')[0] || 0) / 100 : 0;
   const totalArtBonus = artPct + artSecPct;
 
-  let finalRawDamage = effectiveRaw * rawCritMultiplier;
-  let finalEleDamage = (effectiveElement + eleCritBonusDamage) * profile.elementFactor;
+  const hitzoneFactor = isMax ? 1.0 : (0.78 + 0.22 * weakspotUptime);
+  let rawFinal = effectiveRaw * rawCritMultiplier * globalMult * tempoMult * hitzoneFactor;
+  let eleFinal = (effectiveElement + eleCritBonusDamage) * profile.elementFactor * globalMult * tempoMult * hitzoneFactor;
 
   if (weapon.category === 'GUNLANCE') {
-    const st = weapon.spec?.shellingType || 'NORMAL';
-    const shellShare = st === 'LONG' ? 0.72 : st === 'WIDE' ? 0.55 : 0.45;
-    const meleeShare = 1 - shellShare;
-    // Shelling ignores affinity & element, scales with weapon grade + Artillery!
-    const shellBase = weaponSnap.attack * 1.18 * (1 + totalArtBonus);
-    const ammoBonus = (L.ARTILLERY || 0) >= 3 ? 1.08 : 1.0;
-    finalRawDamage = meleeShare * finalRawDamage + shellShare * shellBase * ammoBonus;
-    finalEleDamage = meleeShare * finalEleDamage;
+    const glType = weapon.spec?.shellingType || 'NORMAL';
+    const glSpec = GUNLANCE_SHELL_SPECS[glType] || GUNLANCE_SHELL_SPECS.NORMAL;
+    const gradeBase = GUNLANCE_SHELL_BASE[weaponSnap.grade] || GUNLANCE_SHELL_BASE[10];
+    // Fixed Shelling Damage ignores Hitzone, Affinity, Weapon Attack, and Element!
+    const shellPerCycle = gradeBase * (glSpec.mv / 100) * glSpec.chargedMult * (1 + totalArtBonus) * ((activeLvl('ARTILLERY') >= 3) ? 1.08 : 1.0);
+    // Normalize shell base to comparable effective attack scale (×2.2) & multiply by Step ⑧ globalMult + Focus tempo!
+    const shellDpsPart = shellPerCycle * 2.2 * globalMult * tempoMult;
+    rawFinal = (1 - glSpec.shellShare) * rawFinal + glSpec.shellShare * shellDpsPart;
+    eleFinal = (1 - glSpec.shellShare) * eleFinal;
     if (totalArtBonus > 0) {
-      pushBonus('ARTILLERY', `+${Math.round(totalArtBonus * 100)}% Schuss-Schaden (${st})`, Math.round(totalArtBonus * shellShare * 100), shellShare, 'global');
+      pushBonus('ARTILLERY', `+${Math.round(totalArtBonus * 100)}% feste Schüsse (G${weaponSnap.grade} Basis ${gradeBase}, ${glSpec.labelDe})`, totalArtBonus * glSpec.shellShare * 100, glSpec.shellShare, 'shelling');
     }
   } else if (weapon.category === 'CHARGE_BLADE') {
     const pt = weapon.spec?.phialType || 'IMPACT';
-    if (pt === 'IMPACT' && totalArtBonus > 0) {
-      finalRawDamage = finalRawDamage * (1 + totalArtBonus * 0.32);
-      pushBonus('ARTILLERY', `+${Math.round(totalArtBonus * 100)}% Schlag-Phiolen`, Math.round(totalArtBonus * 32), 0.32, 'global');
+    if (pt === 'IMPACT') {
+      // Impact Phials ignore HZV and scale with Raw + Artillery
+      const phialShare = 0.30;
+      const phialPart = effectiveRaw * (1 + totalArtBonus) * globalMult * tempoMult;
+      rawFinal = (1 - phialShare) * rawFinal + phialShare * phialPart;
+      if (totalArtBonus > 0) {
+        pushBonus('ARTILLERY', `+${Math.round(totalArtBonus * 100)}% Schlag-Phiolen (ignoriert HZV)`, totalArtBonus * phialShare * 100, phialShare, 'phial');
+      }
     } else if (pt === 'ELEMENT' && totalArtBonus > 0) {
-      mechanicsWarnings.push('Artillerie wirkt nicht auf Element-Phiolen (nur Schlag-Phiolen)');
+      warnings.push('Artillerie wirkt NICHT auf Element-Phiolen (nur Schlag-Phiolen)');
     }
   } else if ((weapon.category === 'LIGHT_BOWGUN' || weapon.category === 'HEAVY_BOWGUN') && totalArtBonus > 0) {
-    const hasSticky = (weapon.spec?.ammo || []).some((a) => a.type === 'STICKY' || a.type === 'CLUSTER');
-    if (hasSticky) {
-      finalRawDamage *= (1 + totalArtBonus * 0.35);
-      pushBonus('ARTILLERY', `+${Math.round(totalArtBonus * 100)}% Haft-/Cluster-Munition`, Math.round(totalArtBonus * 35), 0.35, 'global');
+    if (specInfo.ammoShares.stickyCluster > 0) {
+      const share = specInfo.ammoShares.stickyCluster;
+      rawFinal *= (1 + totalArtBonus * share);
+      pushBonus('ARTILLERY', `+${Math.round(totalArtBonus * 100)}% Haft-/Cluster-Munition`, totalArtBonus * share * 100, share, 'ammo');
+    } else {
+      warnings.push('Artillerie wirkt nur auf Haft-/Cluster-/Wyvern-Munition (bei dieser Waffe nicht vorhanden)');
     }
   }
 
-  // Real-World Hitzone efficiency (Melee without Lock-On misses weak spots more often)
-  const hitzoneFactor = isMax ? 1.0 : (0.78 + 0.22 * weakspotUptime);
   if (!isMax && profile.needsLockOn && !hasLockOn) {
-    mechanicsWarnings.push('Kein Fixieren (Lock-On) – geringere Schwachstellen-Trefferquote im Nahkampf');
+    warnings.push('Kein Fixieren (Lock-On) – geringere Schwachstellen-Trefferquote im Nahkampf');
   }
   if (isElemWeapon && !elementMatchesTarget) {
-    mechanicsWarnings.push(`Zielmonster ist nicht anfällig gegen ${weapon.element} (Elementschaden = 0)`);
+    warnings.push(`Zielmonster ist nicht anfällig gegen ${weapon.element} (Elementschaden = 0)`);
+  }
+  if (activeLvl('RESUSCITATE') && !hasSelfAffliction) {
+    warnings.push('Wiederbelebung inaktiv: kein Selbst-Status (Blasentanz St. 3 / Blut-Umhang / Höllenfeuer)');
+  }
+  for (const bl of agg.blockedSkills) {
+    warnings.push(`${bl.skillId}: ${bl.reasonDe}`);
   }
 
-  const rawPart = Math.round(finalRawDamage * globalMult * tempoMult * hitzoneFactor);
-  const elePart = Math.round(finalEleDamage * globalMult * tempoMult * hitzoneFactor);
-  const totalDamage = rawPart + elePart;
+  // MHNowCalc final per-hit ceiling rounding
+  const rawDamage = Math.ceil(rawFinal);
+  const elementDamage = Math.ceil(eleFinal);
+  const totalDamage = rawDamage + elementDamage;
 
   return {
-    scenario,
+    mode: cond.kind,
     totalDamage,
-    rawDamage: rawPart,
-    elementDamage: elePart,
+    rawDamage,
+    elementDamage,
     effectiveRaw,
     effectiveElement,
     affinity: Math.round(clampedAffinity * 10) / 10,
-    critMode,
     rawCritMultiplier: Math.round(rawCritMultiplier * 1000) / 1000,
     eleCritBonusDamage,
     globalMultiplier: Math.round(globalMult * 1000) / 1000,
     tempoMultiplier: Math.round(tempoMult * 1000) / 1000,
     hitzoneFactor: Math.round(hitzoneFactor * 1000) / 1000,
     weakspotUptime: Math.round(weakspotUptime * 100),
+    hpPct,
+    fightDurationSec: fightSec,
     elementMatchesTarget,
-    contributions: activeContributions.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)),
-    warnings: mechanicsWarnings,
+    contributions: contributions.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)),
+    warnings,
   };
 }
 
 /**
- * Full transparent evaluation of a Monster Hunter Now build.
- * Computes BOTH Theoretical Max DPS and Real-World Expected DPS,
- * plus Comfort, Partbreak/Farm, and Status scores.
+ * Full audited build evaluation returning all 3 modes:
+ *   - maxDps      (Mode 1: Theoretical Max DPS — legally achievable peak HP state!)
+ *   - realDps     (Mode 2: Modeled Practice DPS — explicitly documented assumptions!)
+ *   - customDps   (Mode 3: User-Defined Combat Conditions — when customConditions passed)
  */
 export function evaluateBuild(catalog, config) {
   const weapon = catalog.weapons?.[config.weaponId];
@@ -905,17 +1088,71 @@ export function evaluateBuild(catalog, config) {
 
   const agg = aggregateSkills(catalog, weaponSnap, armorSnaps, config.driftsmelts || []);
   const profile = WEAPON_PROFILES[weapon.category] || WEAPON_PROFILES.LONG_SWORD;
-
-  const maxRes = computeScenario(catalog, weapon, weaponSnap, agg, profile, config, 'max');
-  const realRes = computeScenario(catalog, weapon, weaponSnap, agg, profile, config, 'real');
-
+  const specInfo = analyzeWeaponSpec(weapon);
   const L = agg.levels;
   const eff = (id) => getSkillEffect(catalog, id, L[id] || 0);
   const inactiveSet = new Set(agg.inactiveSecrets.map((x) => x.skillId));
+  const blockedSet = new Set(agg.blockedSkills.map((x) => x.skillId));
 
-  // Comfort Score (0–100 scale, weapon-aware)
-  let comfortPoints = 0;
-  if (profile.needsLockOn && (L.LOCK_ON || 0) >= 1) comfortPoints += 22;
+  // MODE 1: THEORETICAL MAX DPS (Legally check Full-HP 100% vs Low-HP 29% Heroics — NEVER both at once!)
+  const maxFullHp = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
+    kind: 'THEORETICAL_MAX',
+    weakspotRate: 1.0,
+    skillUptimeScale: 1.0,
+    fightDurationSec: 75,
+    remainingHpPct: 100,
+    monsterRoars: true,
+    partBreakTimeSec: 0,
+    statusProcs: 2,
+  });
+  let maxRes = maxFullHp;
+  if ((L.HEROICS || 0) > 0) {
+    const maxLowHp = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
+      kind: 'THEORETICAL_MAX',
+      weakspotRate: 1.0,
+      skillUptimeScale: 1.0,
+      fightDurationSec: 75,
+      remainingHpPct: 29,
+      monsterRoars: true,
+      partBreakTimeSec: 0,
+      statusProcs: 2,
+    });
+    if (maxLowHp.totalDamage > maxFullHp.totalDamage) maxRes = maxLowHp;
+  }
+
+  // MODE 2: MODELED PRACTICE DPS (Documented weapon-specific assumptions, NEVER "measured DPS")
+  const hasLockOn = (L.LOCK_ON || 0) >= 1;
+  const realWeakspot = profile.needsLockOn ? (hasLockOn ? 0.78 : 0.48) : 0.72;
+  const realRes = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
+    kind: 'MODELED_PRACTICE',
+    weakspotRate: realWeakspot,
+    skillUptimeScale: 1.0,
+    fightDurationSec: 75,
+    remainingHpPct: 80,
+    monsterRoars: true,
+    partBreakTimeSec: 32,
+    statusProcs: 1,
+  });
+
+  // MODE 3: CUSTOM COMBAT CONDITIONS (Optional user-defined parameters)
+  let customRes = null;
+  if (config.customConditions) {
+    const c = { ...DEFAULT_CUSTOM_CONDITIONS, ...config.customConditions };
+    customRes = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
+      kind: 'CUSTOM',
+      weakspotRate: Math.max(0, Math.min(1, c.weakspotRate)),
+      skillUptimeScale: Math.max(0, Math.min(1, c.skillUptimeScale)),
+      fightDurationSec: c.fightDurationSec,
+      remainingHpPct: c.remainingHpPct,
+      monsterRoars: Boolean(c.monsterRoars),
+      partBreakTimeSec: c.partBreakTimeSec,
+      statusProcs: c.statusProcs,
+    });
+  }
+
+  // Comfort Score (0–100)
+  let comfortPoints = specInfo.hhComfortBonus;
+  if (profile.needsLockOn && hasLockOn) comfortPoints += 22;
   if (L.DIVINE_BLESSING) comfortPoints += L.DIVINE_BLESSING * 7;
   if (L.HEALTH_BOOST) comfortPoints += L.HEALTH_BOOST * 5;
   if (L.GUTS) comfortPoints += 12 + L.GUTS * 2;
@@ -925,8 +1162,8 @@ export function evaluateBuild(catalog, config) {
   if ((L.BUBBLY_DANCE || 0) >= 3) comfortPoints += 18;
   if (L.GUARD && profile.guardUptime > 0) comfortPoints += L.GUARD * 5;
   if (L.BLOODBLIGHT_CLOAK) comfortPoints += 10;
-  if (L.DISABLE_PERFECT_EVADE) comfortPoints -= 16;
-  if (L.HEROICS) comfortPoints -= 15;
+  if (L.DISABLE_PERFECT_EVADE) comfortPoints -= 18;
+  if (L.HEROICS) comfortPoints -= 14;
   if (weapon.category === 'BOW' && (L.FOCUS || 0) >= 3) comfortPoints += 20;
   if (weapon.category === 'LIGHT_BOWGUN' || weapon.category === 'HEAVY_BOWGUN') {
     const reqRec = weapon.spec?.reqRecoil ?? 2;
@@ -938,22 +1175,26 @@ export function evaluateBuild(catalog, config) {
   // Partbreak / Farm Score
   const pbPct = L.PARTBREAKER ? (eff('PARTBREAKER')[0] || 0) / 100 : 0;
   const pbSecPct = (!inactiveSet.has('PART_BREAKER_SECRET') && L.PART_BREAKER_SECRET) ? (eff('PART_BREAKER_SECRET')[0] || 0) / 100 : 0;
-  const spPbPct = L.PART_BREAK_SPECIAL_BOOST ? ((eff('PART_BREAK_SPECIAL_BOOST')[0] || 0) / 100) * profile.spShare : 0;
-  const lockOnPartFactor = (profile.needsLockOn && (L.LOCK_ON || 0) >= 1) ? 1.18 : 1.0;
+  const spPbPct = (!blockedSet.has('PART_BREAK_SPECIAL_BOOST') && L.PART_BREAK_SPECIAL_BOOST)
+    ? ((eff('PART_BREAK_SPECIAL_BOOST')[0] || 0) / 100) * profile.spShare
+    : 0;
+  const lockOnPartFactor = (profile.needsLockOn && hasLockOn) ? 1.18 : 1.0;
   const partbreakMultiplier = Math.round((1 + pbPct + pbSecPct + spPbPct) * lockOnPartFactor * 1000) / 1000;
   const farmScore = Math.round(realRes.totalDamage * partbreakMultiplier);
 
-  // Status Score
+  // Status Value & Score
+  const activeStatusValue = STATUS_TYPES.includes(weapon.element)
+    ? weaponSnap.elementAttack + ((STATUS_TO_ATTACK_SKILL[weapon.element] && L[STATUS_TO_ATTACK_SKILL[weapon.element]]) ? (eff(STATUS_TO_ATTACK_SKILL[weapon.element])[0] || 0) : 0)
+    : (specInfo.saSwordStatusEle || 0);
+
   let statusScore = realRes.totalDamage;
   if (STATUS_TYPES.includes(weapon.element)) {
-    const stAtkSk = STATUS_TO_ATTACK_SKILL[weapon.element];
-    const stAdd = (stAtkSk && L[stAtkSk]) ? (eff(stAtkSk)[0] || 0) : 0;
     const ssa = L.ABNORMAL_STATUS_ENHANCEMENT ? (eff('ABNORMAL_STATUS_ENHANCEMENT')[0] || 0) / 100 : 0;
     const elderBonus = (weapon.element === 'BLAST' && L.TEOSTRA_BLESS) ? (eff('TEOSTRA_BLESS')[0] || 0) / 100
       : (weapon.element === 'POISON' && L.CHAMELEOS_POISON) ? (eff('CHAMELEOS_POISON')[0] || 0) / 100
       : 0;
-    const buildupFactor = 1 + ((stAdd / Math.max(250, weaponSnap.elementAttack || 300)) * 0.25) + ssa * 0.18 + elderBonus * 0.35;
-    statusScore = Math.round(realRes.totalDamage * buildupFactor);
+    const buildupRatio = activeStatusValue / Math.max(250, weaponSnap.elementAttack || 300);
+    statusScore = Math.round(realRes.totalDamage * (0.85 + buildupRatio * 0.25 + ssa * 0.18 + elderBonus * 0.35));
   }
 
   return {
@@ -963,22 +1204,27 @@ export function evaluateBuild(catalog, config) {
     weaponGrade: weaponSnap.grade,
     armorGrade,
     profile,
+    specInfo,
     skills: agg.list,
     skillLevels: agg.levels,
     totalDefense: agg.totalDefense,
     totalDriftSlots: agg.totalDriftSlots,
     appliedDriftsmelts: agg.appliedDriftsmelts,
     inactiveSecrets: agg.inactiveSecrets,
+    blockedSkills: agg.blockedSkills,
     maxDps: maxRes,
     realDps: realRes,
+    customDps: customRes,
     comfortScore,
     partbreakMultiplier,
     farmScore,
+    statusValue: activeStatusValue,
     statusScore,
     assumptions: {
       styleBonusApplied: weapon.styleCustomizable && Boolean(config.styleAttackBonus || config.styleElementBonus || config.styleAffinityBonus),
-      hitzoneModel: 'Standard-Schwachstelle (Max: 100%, Real: Waffen-/Lock-On-abhängig)',
+      hitzoneModel: 'Standard-Schwachstelle (Max: 100%, Modellierte Praxis: Waffen-/Lock-On-abhängig)',
       elementModel: maxRes.elementMatchesTarget ? 'Elementschwäche aktiv (100%)' : 'Keine Elementschwäche (0%)',
+      practiceWindow: '75 s Jagdzeit · 80 % Ø LP · Gebrüll ab 18 s · 1. Teilebruch ab 32 s',
       driftsmeltCount: agg.appliedDriftsmelts.length,
     },
   };

@@ -34,10 +34,13 @@ const ELEMENT_META = {
 };
 
 const VERIFICATION_LABELS = {
+  RECHNERISCH_OPTIMAL: { de: '✓ Rechnerisch optimal (100% Pareto-Raum)', en: '✓ Provably Optimal (100% Pareto Space)' },
   RECHNERISCH_UND_COMMUNITY: { de: '✓ Rechnerisch & Community geprüft', en: '✓ Math & Community Verified' },
-  RECHNERISCH_GEPRUEFT: { de: '✓ Rechnerisch geprüft', en: '✓ Mathematically Verified' },
+  RECHNERISCH_GEPRUEFT: { de: '✓ Rechnerisch geprüft (Pareto-Suche)', en: '✓ Mathematically Verified (Pareto Search)' },
+  EXTERN_VALIDIERT: { de: '✓ Extern validiert', en: '✓ Externally Validated' },
+  COMMUNITY_BESTAETIGT: { de: '✓ Community-bestätigt', en: '✓ Community Confirmed' },
   TEILWEISE_GEPRUEFT: { de: '◐ Teilweise geprüft', en: '◐ Partially Verified' },
-  NICHT_GEPRUEFT: { de: '○ Noch nicht geprüft', en: '○ Unverified' },
+  NICHT_GEPRUEFT: { de: '○ Nicht ausreichend geprüft', en: '○ Insufficiently Verified' },
   VERALTET: { de: '⚠ Veraltet', en: '⚠ Outdated' },
 };
 
@@ -285,8 +288,8 @@ function renderBuildCard(b, opts = {}) {
       </div>
 
       <div class="build-metrics-bar">
-        <span class="metric-chip metric-real">Real-DPS: <strong>${fmtNum(ev.realDps.totalDamage)}</strong></span>
-        <span class="metric-chip metric-max">Max-DPS: <strong>${fmtNum(ev.maxDps.totalDamage)}</strong></span>
+        <span class="metric-chip metric-real" title="Modellierter Praxis-DPS (kein gemessener DPS)">Praxis-DPS (mod.): <strong>${fmtNum(ev.customDps ? ev.customDps.totalDamage : ev.realDps.totalDamage)}</strong></span>
+        <span class="metric-chip metric-max" title="Theoretischer Maximaler DPS">Max-DPS (theor.): <strong>${fmtNum(ev.maxDps.totalDamage)}</strong></span>
         <span class="metric-chip">Affinität: <strong>${ev.realDps.affinity > 0 ? '+' : ''}${ev.realDps.affinity}%</strong></span>
         <span class="metric-chip metric-comfort">Komfort: <strong>${ev.comfortScore}/100</strong></span>
         ${b.categoryMode === 'FARM' ? `<span class="metric-chip">Teilebruch: <strong>×${ev.partbreakMultiplier.toFixed(2)}</strong></span>` : ''}
@@ -552,6 +555,19 @@ function runOptimizerUI() {
   const styleElementBonus = Number(document.getElementById('optStyleEle').value) || 0;
   const styleAffinityBonus = Number(document.getElementById('optStyleAff').value) || 0;
 
+  const useCustomCond = document.getElementById('optUseCustomCond')?.checked;
+  const customConditions = useCustomCond
+    ? {
+        weakspotRate: (Number(document.getElementById('optCondWeakspot').value) || 75) / 100,
+        skillUptimeScale: (Number(document.getElementById('optCondUptime').value) || 100) / 100,
+        fightDurationSec: Number(document.getElementById('optCondTime').value) || 75,
+        remainingHpPct: Number(document.getElementById('optCondHp').value) || 85,
+        partBreakTimeSec: Number(document.getElementById('optCondBreak').value) || 32,
+        statusProcs: Number(document.getElementById('optCondStatus').value) || 1,
+        monsterRoars: Boolean(document.getElementById('optCondRoar').checked),
+      }
+    : null;
+
   const t0 = performance.now();
   const top3 = optimizeBuilds(state.catalog, {
     weaponId: state.optWeapon,
@@ -566,12 +582,26 @@ function runOptimizerUI() {
     styleAttackBonus,
     styleElementBonus,
     styleAffinityBonus,
+    customConditions,
   });
   const ms = Math.round(performance.now() - t0);
+  const sm = top3.searchMeta;
   state.optLastResults = top3;
 
   const w = state.catalog.weapons[state.optWeapon];
   const modeMeta = OPTIMIZATION_MODES[state.optMode];
+
+  const metaBanner = sm
+    ? `<div class="info-box" style="margin-top:0">
+        <h3>Suchstrategie &amp; Transparenz</h3>
+        <p>
+          <strong>Verfahren:</strong> ${esc(sm.proofLabelDe)} (${esc(sm.strategy)}) ·
+          <strong>Roh-Suchraum:</strong> ${fmtNum(sm.rawSpace)} → <strong>Verlustfreier Pareto-Raum:</strong> ${fmtNum(sm.paretoSpace)} →
+          <strong>Geprüft:</strong> ${fmtNum(sm.evaluatedCount)} Kombinationen in <strong>${ms} ms</strong>
+          ${useCustomCond ? ' · <strong>Modus 3 (Eigene Bedingungen aktiv)</strong>' : ''}
+        </p>
+      </div>`
+    : '';
 
   const cardsHtml = top3
     .map((res) => {
@@ -584,8 +614,8 @@ function runOptimizerUI() {
         titleEn: `#${res.rank} Optimal · ${w.nameEn}`,
         tagDe: res.rank === 1 ? `#1 ${modeMeta.nameDe}` : `#${res.rank} Alternative`,
         categoryMode: state.optMode,
-        focusDe: `Berechnet in ${ms} ms aus 375 Rüstungen · Ziel-Score: ${fmtNum(res.objectiveScore)}${res.rank > 1 ? ` (${res.diffRealPct}% Real-DPS vs #1)` : ' (Bestwert)'}`,
-        focusEn: `Computed in ${ms} ms across 375 armors · Score: ${fmtNum(res.objectiveScore)}`,
+        focusDe: `${sm.proofLabelDe} · Ziel-Score: ${fmtNum(res.objectiveScore)}${res.rank > 1 ? ` (${res.diffRealPct}% Praxis-DPS vs #1)` : ' (Bestwert)'}`,
+        focusEn: `${sm.strategy} · Score: ${fmtNum(res.objectiveScore)}`,
         weapon: w.id,
         category: w.category,
         element: w.element,
@@ -597,14 +627,15 @@ function runOptimizerUI() {
         styleAttackBonus,
         styleElementBonus,
         styleAffinityBonus,
-        verificationStatus: 'RECHNERISCH_GEPRUEFT',
+        searchMeta: sm,
+        verificationStatus: sm.isProvablyOptimal ? 'RECHNERISCH_OPTIMAL' : 'RECHNERISCH_GEPRUEFT',
         _eval: ev,
       };
       return renderBuildCard(bObj, { rank: res.rank, diffRealPct: res.diffRealPct });
     })
     .join('');
 
-  out.innerHTML = cardsHtml || `<div class="empty-state">Keine gültige Kombination für diese Einschränkungen gefunden.</div>`;
+  out.innerHTML = cardsHtml ? (metaBanner + cardsHtml) : `<div class="empty-state">Keine gültige Kombination für diese Einschränkungen gefunden.</div>`;
 }
 
 // ==================== DAMAGE BREAKDOWN MODAL ====================
@@ -718,13 +749,16 @@ function openDamageModal(buildKey) {
     ${altsHtml}
 
     <div class="info-box" style="margin-top:14px">
-      <h3>Berechnungsbedingungen &amp; Transparenz</h3>
+      <h3>Berechnungsbedingungen, Suchverfahren &amp; Transparenz</h3>
       <p>
         <strong>Waffenprofil:</strong> ${esc(ev.profile.noteDe)}<br/>
         <strong>Trefferzonen-Modell:</strong> ${esc(ev.assumptions.hitzoneModel)} ·
         <strong>Element:</strong> ${esc(ev.assumptions.elementModel)} ·
+        <strong>Zeitfenster:</strong> ${esc(ev.assumptions.practiceWindow)}<br/>
         <strong>Driftsmelts:</strong> ${ev.appliedDriftsmelts.length}/${ev.totalDriftSlots} Slots belegt ·
         <strong>Waffenstil-Bonus:</strong> ${ev.assumptions.styleBonusApplied ? 'Aktiv (benutzerdefiniert)' : '0 (Standard)'}
+        ${b.searchMeta ? `<br/><strong>Suchverfahren:</strong> ${esc(b.searchMeta.proofLabelDe)} (${fmtNum(b.searchMeta.evaluatedCount)} Kombinationen aus ${fmtNum(b.searchMeta.paretoSpace)} Pareto-Raum / ${fmtNum(b.searchMeta.rawSpace)} Roh-Raum)` : ''}
+        ${b.verifiedAt ? ` · <strong>Geprüft am:</strong> ${esc(b.verifiedAt)}` : ''}
       </p>
     </div>
   `;

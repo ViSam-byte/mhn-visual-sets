@@ -193,10 +193,27 @@
             </div>
           </div>
 
-          <!-- Optional Style Customization & Inventory Filter (collapsible) -->
+          <!-- Optional Style Customization, Mode 3 Custom Combat Conditions & Inventory Filter -->
           <details class="opt-advanced">
-            <summary>Erweitert: Waffenstil-Anpassung &amp; Eigener Ausrüstungsbestand</summary>
+            <summary>Modus 3: Benutzerdefinierte Kampfbedingungen, Waffenstil &amp; Eigener Bestand</summary>
             <div class="opt-adv-body">
+              <div class="opt-adv-group">
+                <div class="opt-subbox-title">Modus 3 – Benutzerdefinierte Kampfbedingungen</div>
+                <label class="check-pill" style="margin-bottom:8px">
+                  <input type="checkbox" id="optUseCustomCond" />
+                  Eigene Kampfbedingungen für Optimierung &amp; Analyse aktivieren
+                </label>
+                <div class="style-inputs">
+                  <label>Schwachstelle % <input type="number" id="optCondWeakspot" value="75" min="0" max="100" step="5" /></label>
+                  <label>Skill-Uptime % <input type="number" id="optCondUptime" value="100" min="0" max="100" step="10" /></label>
+                  <label>Kampfzeit (s) <input type="number" id="optCondTime" value="75" min="15" max="75" step="5" /></label>
+                  <label>Rest-LP % <input type="number" id="optCondHp" value="85" min="1" max="100" step="5" /></label>
+                  <label>1. Teilebruch (s) <input type="number" id="optCondBreak" value="32" min="5" max="75" step="5" /></label>
+                  <label>Status-Procs <input type="number" id="optCondStatus" value="1" min="0" max="3" step="1" /></label>
+                  <label class="check-pill"><input type="checkbox" id="optCondRoar" checked /> Monster brüllt (Wagemut)</label>
+                </div>
+              </div>
+
               <div class="opt-adv-group">
                 <div class="opt-subbox-title">Waffenstil-Anpassung (nur für anpassbare Waffen, Standard = 0)</div>
                 <p class="field-hint">Hinweis: Exakte Stufenwerte der Style-Customization sind nicht im offiziellen Web-JSON hinterlegt und können hier transparent eingetragen werden.</p>
