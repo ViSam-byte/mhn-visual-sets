@@ -1,0 +1,124 @@
+{
+  "generatedAt": "2026-12-26T02:37:41.520Z",
+  "catalogVersion": "2026-12-26",
+  "engineVersion": "4.1.0",
+  "optimizerVersion": "4.1.0",
+  "totalBuildsOriginallyAudited": 124,
+  "totalBuildsRecalculated": 124,
+  "previousTagCounts": {
+    "S+ META": 38,
+    "S META": 30,
+    "MAX DPS": 14,
+    "COMFORT": 14,
+    "FARM META": 14,
+    "BEGINNER": 14
+  },
+  "newTagCounts": {
+    "KANDIDAT · PRAXIS-DPS": 14,
+    "KANDIDAT · ENDGAME": 14,
+    "KANDIDAT · ELEMENT": 14,
+    "KANDIDAT · MAX DPS": 14,
+    "KANDIDAT · ROHSCHADEN": 14,
+    "KANDIDAT · STATUS": 12,
+    "KANDIDAT · KOMFORT": 14,
+    "KANDIDAT · FARM": 14,
+    "OPTIMAL · BEGINNER": 10,
+    "KANDIDAT · BEGINNER": 4
+  },
+  "correctedSPlusMetaCount": 38,
+  "correctedSMetaCount": 30,
+  "statusCounts": {
+    "TEILWEISE_GEPRUEFT": 114,
+    "RECHNERISCH_OPTIMAL": 10
+  },
+  "terminationCounts": {
+    "TIME_LIMIT": 114,
+    "PROVEN_OPTIMAL": 10
+  },
+  "provablyOptimalCount": 10,
+  "abortedSearchCount": 114,
+  "externallyValidatedCount": 0,
+  "communityConfirmedCount": 0,
+  "outdatedOrUncheckedCount": 0,
+  "optimalityGapStats": {
+    "minPct": 0,
+    "medianPct": 72.72,
+    "avgPct": 61.16,
+    "maxPct": 85.51
+  },
+  "byMode": {
+    "REAL_DPS": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 39.09,
+      "avgGapPct": 60.87,
+      "maxGapPct": 72.94
+    },
+    "ENDGAME": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 75.24,
+      "avgGapPct": 77.62,
+      "maxGapPct": 81.79
+    },
+    "ELEMENT_META": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 57.59,
+      "avgGapPct": 71.01,
+      "maxGapPct": 83.34
+    },
+    "MAX_DPS": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 62.24,
+      "avgGapPct": 76.53,
+      "maxGapPct": 85.51
+    },
+    "RAW_META": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 34.93,
+      "avgGapPct": 54.03,
+      "maxGapPct": 73.3
+    },
+    "STATUS_META": {
+      "count": 12,
+      "optimal": 0,
+      "partial": 12,
+      "minGapPct": 58.32,
+      "avgGapPct": 73.89,
+      "maxGapPct": 80.98
+    },
+    "COMFORT": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 64.25,
+      "avgGapPct": 76.94,
+      "maxGapPct": 85.38
+    },
+    "FARM": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 44.89,
+      "avgGapPct": 59.11,
+      "maxGapPct": 81
+    },
+    "BEGINNER": {
+      "count": 14,
+      "optimal": 10,
+      "partial": 4,
+      "minGapPct": 0,
+      "avgGapPct": 2.24,
+      "maxGapPct": 13.98
+    }
+  },
+  "totalDurationMs": 222721
+}

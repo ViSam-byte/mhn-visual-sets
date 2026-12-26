@@ -98,6 +98,9 @@
 
         <div class="chip-strip-label">Element / Status</div>
         <div class="chip-strip" id="elementFilterStrip" role="tablist"></div>
+
+        <div class="chip-strip-label">Verifikationsstatus</div>
+        <div class="chip-strip" id="verificationFilterStrip" role="tablist"></div>
       </div>
 
       <div id="buildsGrid" class="builds-list" aria-live="polite">
@@ -298,6 +301,17 @@
         </p>
 
         <div class="source-grid" id="sourcesGrid"></div>
+
+        <div class="info-box">
+          <h3>Verifikationssystem &amp; Qualitätskennzeichnung (Phase 4)</h3>
+          <ul class="method-list">
+            <li><strong>RECHNERISCH_OPTIMAL:</strong> Nur vergeben, wenn die Branch-and-Bound-Suche vollständig abgeschlossen wurde, untere und obere Schranke identisch sind und die Optimalitätslücke exakt <code>0,00 %</code> beträgt.</li>
+            <li><strong>TEILWEISE_GEPRUEFT:</strong> Automatisch gesetzt, sobald ein Zeit- oder Knotengrenzwert erreicht wurde. Die verbleibende Optimalitätslücke wird transparent ausgewiesen („Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.“).</li>
+            <li><strong>RECHNERISCH_GEPRUEFT:</strong> Vollständige Einzelbewertung mit der internen Engine ohne Konflikte, jedoch ohne globalen Optimalitätsbeweis.</li>
+            <li><strong>EXTERN_VALIDIERT / COMMUNITY_BESTAETIGT:</strong> Nur zulässig mit konkretem Prüfdatensatz (Quelle, URL, Prüfdatum, geprüfte Werte). Keine automatische S- oder S+-META-Vergabe ohne unabhängigen Nachweis.</li>
+          </ul>
+          <div id="phase4AuditSummary" class="sync-log" style="margin-top:10px">Lade Audit-Statistik…</div>
+        </div>
 
         <div class="info-box">
           <h3>Transparente Berechnungs- &amp; Bewertungsmethodik</h3>

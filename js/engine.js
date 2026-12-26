@@ -478,18 +478,21 @@ function computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specIn
   const hasLockOn = (L.LOCK_ON || 0) >= 1;
   const weakspotUptime = cond.weakspotRate;
 
-  const contributions = [];
-  const pushBonus = (skillId, label, amount, uptime, stage) => {
-    if (!amount) return;
-    contributions.push({
-      skillId,
-      level: L[skillId] || 0,
-      label,
-      amount: Math.round(amount * 100) / 100,
-      uptime: Math.round(uptime * 1000) / 1000,
-      stage,
-    });
-  };
+  const isFast = Boolean(options._fast);
+  const contributions = isFast ? null : [];
+  const pushBonus = isFast
+    ? () => {}
+    : (skillId, label, amount, uptime, stage) => {
+        if (!amount) return;
+        contributions.push({
+          skillId,
+          level: L[skillId] || 0,
+          label,
+          amount: Math.round(amount * 100) / 100,
+          uptime: Math.round(uptime * 1000) / 1000,
+          stage,
+        });
+      };
 
   // ==================== STAGE A & B: PHYSICAL ATTACK (Steps ① -> ② -> ③) ====================
   const baseRaw = weaponSnap.attack + styleAtk;
@@ -1075,7 +1078,7 @@ function computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specIn
     hpPct,
     fightDurationSec: fightSec,
     elementMatchesTarget,
-    contributions: contributions.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)),
+    contributions: contributions ? contributions.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)) : [],
     warnings,
   };
 }
@@ -1085,55 +1088,66 @@ function computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specIn
  */
 export function evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, config) {
   const profile = WEAPON_PROFILES[weapon.category] || WEAPON_PROFILES.LONG_SWORD;
-  const specInfo = analyzeWeaponSpec(weapon);
+  const specInfo = config._specInfo || analyzeWeaponSpec(weapon);
   const L = agg.levels;
   const eff = (id) => getSkillEffect(catalog, id, L[id] || 0);
   const inactiveSet = new Set(agg.inactiveSecrets.map((x) => x.skillId));
   const blockedSet = new Set(agg.blockedSkills.map((x) => x.skillId));
 
-  const maxFullHp = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
-    kind: 'THEORETICAL_MAX',
-    weakspotRate: 1.0,
-    skillUptimeScale: 1.0,
-    fightDurationSec: 75,
-    remainingHpPct: 100,
-    monsterRoars: true,
-    partBreakTimeSec: 0,
-    statusProcs: 2,
-    groupHunt: Boolean(config.customConditions?.groupHunt),
-    _overrideAffinity: config._overrideAffinity,
-  });
-  let maxRes = maxFullHp;
-  if ((L.HEROICS || 0) > 0) {
-    const maxLowHp = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
+  const skipMax = Boolean(config._fast && config._skipMax);
+  const skipReal = Boolean(config._fast && config._skipReal);
+
+  let maxRes = null;
+  if (!skipMax) {
+    const maxFullHp = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
       kind: 'THEORETICAL_MAX',
       weakspotRate: 1.0,
       skillUptimeScale: 1.0,
       fightDurationSec: 75,
-      remainingHpPct: 29,
+      remainingHpPct: 100,
       monsterRoars: true,
       partBreakTimeSec: 0,
       statusProcs: 2,
       groupHunt: Boolean(config.customConditions?.groupHunt),
       _overrideAffinity: config._overrideAffinity,
     });
-    if (maxLowHp.totalDamage > maxFullHp.totalDamage) maxRes = maxLowHp;
+    maxRes = maxFullHp;
+    if ((L.HEROICS || 0) > 0) {
+      const maxLowHp = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
+        kind: 'THEORETICAL_MAX',
+        weakspotRate: 1.0,
+        skillUptimeScale: 1.0,
+        fightDurationSec: 75,
+        remainingHpPct: 29,
+        monsterRoars: true,
+        partBreakTimeSec: 0,
+        statusProcs: 2,
+        groupHunt: Boolean(config.customConditions?.groupHunt),
+        _overrideAffinity: config._overrideAffinity,
+      });
+      if (maxLowHp.totalDamage > maxFullHp.totalDamage) maxRes = maxLowHp;
+    }
   }
 
+  let realRes = null;
   const hasLockOn = (L.LOCK_ON || 0) >= 1;
-  const realWeakspot = profile.needsLockOn ? (hasLockOn ? 0.78 : 0.48) : 0.72;
-  const realRes = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
-    kind: 'MODELED_PRACTICE',
-    weakspotRate: realWeakspot,
-    skillUptimeScale: 1.0,
-    fightDurationSec: 75,
-    remainingHpPct: 80,
-    monsterRoars: true,
-    partBreakTimeSec: 32,
-    statusProcs: 1,
-    groupHunt: Boolean(config.customConditions?.groupHunt),
-    _overrideAffinity: config._overrideAffinity,
-  });
+  if (!skipReal) {
+    const realWeakspot = profile.needsLockOn ? (hasLockOn ? 0.78 : 0.48) : 0.72;
+    realRes = computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specInfo, config, {
+      kind: 'MODELED_PRACTICE',
+      weakspotRate: realWeakspot,
+      skillUptimeScale: 1.0,
+      fightDurationSec: 75,
+      remainingHpPct: 80,
+      monsterRoars: true,
+      partBreakTimeSec: 32,
+      statusProcs: 1,
+      groupHunt: Boolean(config.customConditions?.groupHunt),
+      _overrideAffinity: config._overrideAffinity,
+    });
+  }
+  if (!maxRes) maxRes = realRes;
+  if (!realRes) realRes = maxRes;
 
   let customRes = null;
   if (config.customConditions) {

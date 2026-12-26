@@ -9,6 +9,11 @@ import {
   optimizeBuilds,
   recommendWeaponsForTarget,
 } from './optimizer.js';
+import {
+  VALID_VERIFICATION_STATUSES,
+  TERMINATION_REASONS,
+  assessBuildVerification,
+} from './verification.js';
 
 const SLOT_LABELS = {
   WEAPON: { de: 'Waffe', en: 'Weapon' },
@@ -34,13 +39,12 @@ const ELEMENT_META = {
 };
 
 const VERIFICATION_LABELS = {
-  RECHNERISCH_OPTIMAL: { de: '✓ Rechnerisch optimal (100% Pareto-Raum)', en: '✓ Provably Optimal (100% Pareto Space)' },
-  RECHNERISCH_UND_COMMUNITY: { de: '✓ Rechnerisch & Community geprüft', en: '✓ Math & Community Verified' },
-  RECHNERISCH_GEPRUEFT: { de: '✓ Rechnerisch geprüft (Pareto-Suche)', en: '✓ Mathematically Verified (Pareto Search)' },
+  RECHNERISCH_OPTIMAL: { de: '✓ Rechnerisch optimal', en: '✓ Provably Optimal' },
+  RECHNERISCH_GEPRUEFT: { de: '✓ Rechnerisch geprüft', en: '✓ Calculation Verified' },
+  TEILWEISE_GEPRUEFT: { de: '◐ Teilweise geprüft', en: '◐ Partially Searched' },
   EXTERN_VALIDIERT: { de: '✓ Extern validiert', en: '✓ Externally Validated' },
   COMMUNITY_BESTAETIGT: { de: '✓ Community-bestätigt', en: '✓ Community Confirmed' },
-  TEILWEISE_GEPRUEFT: { de: '◐ Teilweise geprüft', en: '◐ Partially Verified' },
-  NICHT_GEPRUEFT: { de: '○ Nicht ausreichend geprüft', en: '○ Insufficiently Verified' },
+  NICHT_GEPRUEFT: { de: '○ Nicht geprüft', en: '○ Unverified' },
   VERALTET: { de: '⚠ Veraltet', en: '⚠ Outdated' },
 };
 
@@ -48,6 +52,7 @@ const state = {
   catalog: null,
   builds: [],
   syncLog: [],
+  auditReport: null,
   tab: 'builds',
   bodyType: localStorage.getItem('mhn_bodyType') || 'm',
   lang: localStorage.getItem('mhn_lang') || 'de',
@@ -58,6 +63,7 @@ const state = {
   weaponCategory: 'ALL',
   modeFilter: 'ALL',
   elementFilter: 'ALL',
+  verificationFilter: 'ALL',
   buildQuery: '',
   buildSort: 'default',
   // Optimizer state
@@ -199,12 +205,24 @@ function renderGearTile({ type, item, slotLabel, isWeapon = false }) {
 
 function getTierBadgeClass(tag) {
   const t = (tag || '').toUpperCase();
+  if (t.includes('VERALTET') || t.includes('OUTDATED')) return 'outdated';
+  if (t.includes('S+')) return '';
+  if (t.startsWith('OPTIMAL')) return 'optimal';
+  if (t.startsWith('KANDIDAT') || t.startsWith('CANDIDATE')) return 'candidate';
+  if (t.startsWith('GEPRÜFT') || t.startsWith('CHECKED')) return 'checked';
   if (t.includes('FARM')) return 'farm';
   if (t.includes('COMFORT')) return 'comfort';
   if (t.includes('BEGINNER')) return 'beginner';
   if (t.includes('MAX DPS')) return 'maxdps';
-  if (t.includes('S+')) return '';
   return 's';
+}
+
+function getVerificationBadgeClass(status) {
+  if (status === 'RECHNERISCH_OPTIMAL' || status === 'EXTERN_VALIDIERT' || status === 'COMMUNITY_BESTAETIGT') return 'badge-verified';
+  if (status === 'RECHNERISCH_GEPRUEFT') return 'badge-approx';
+  if (status === 'TEILWEISE_GEPRUEFT') return 'badge-partial';
+  if (status === 'VERALTET') return 'badge-outdated';
+  return 'badge-meta-none';
 }
 
 function renderBuildCard(b, opts = {}) {
@@ -231,11 +249,27 @@ function renderBuildCard(b, opts = {}) {
   });
   b._eval = ev;
 
-  const verLabel = VERIFICATION_LABELS[b.verificationStatus || 'RECHNERISCH_GEPRUEFT']?.[state.lang === 'en' ? 'en' : 'de'] || '✓ Rechnerisch geprüft';
-  const isOptimal = b.verificationStatus === 'RECHNERISCH_OPTIMAL' || b.searchMeta?.isProvablyOptimal;
-  const gapSuffix = !isOptimal && typeof b.searchMeta?.optimalityGapPct === 'number'
-    ? ` (Lücke ≤ ${b.searchMeta.optimalityGapPct.toFixed(2)}%)`
-    : '';
+  const status = VALID_VERIFICATION_STATUSES.includes(b.verificationStatus) ? b.verificationStatus : 'NICHT_GEPRUEFT';
+  const verLabel = VERIFICATION_LABELS[status]?.[state.lang === 'en' ? 'en' : 'de'] || status;
+  const isOptimal = status === 'RECHNERISCH_OPTIMAL' && b.isProvablyOptimal === true && b.optimalityGapPct === 0;
+  const gapVal = typeof b.optimalityGapPct === 'number' ? b.optimalityGapPct : b.searchMeta?.optimalityGapPct;
+  const gapSuffix = isOptimal
+    ? (state.lang === 'en' ? ' · Gap 0.00%' : ' · Lücke 0,00 %')
+    : (typeof gapVal === 'number'
+      ? (state.lang === 'en' ? ` · Gap ≤ ${gapVal.toFixed(2)}%` : ` · Lücke ≤ ${gapVal.toFixed(2)} %`)
+      : (status === 'TEILWEISE_GEPRUEFT' ? (state.lang === 'en' ? ' · Gap open' : ' · Lücke offen') : ''));
+
+  const displayTag = state.lang === 'en' ? (b.tagEn || b.tagDe) : b.tagDe;
+  const certaintyText = state.lang === 'en'
+    ? (b.certaintyStatementEn || (isOptimal
+        ? 'Mathematically optimal within the documented search space and calculation conditions.'
+        : 'Best result found so far – optimality not proven.'))
+    : (b.certaintyStatementDe || (isOptimal
+        ? 'Mathematisch optimal innerhalb des dokumentierten Suchraums und der verwendeten Berechnungsbedingungen.'
+        : 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.'));
+
+  const hasExtVal = Boolean(b.validationFlags?.externallyValidated);
+  const metaStatus = b.metaEvidence?.status || 'NICHT_NACHGEWIESEN';
   const inactiveSet = new Set(ev.inactiveSecrets.map((x) => x.skillId));
 
   const weaponTile = renderGearTile({
@@ -275,22 +309,25 @@ function renderBuildCard(b, opts = {}) {
     .join('');
 
   return `
-    <article class="build-card ${opts.rank === 1 ? 'is-rank-1' : ''}">
+    <article class="build-card ${opts.rank === 1 ? 'is-rank-1' : ''}" data-verification-status="${esc(status)}">
       <div class="build-header">
         <div class="build-title-wrap">
           <div class="build-badges">
-            <span class="badge badge-tier ${getTierBadgeClass(b.tagDe)}">${esc(b.tagDe)}</span>
+            <span class="badge badge-tier ${getTierBadgeClass(displayTag)}">${esc(displayTag)}</span>
             <span class="badge badge-cat">${esc(catName)}</span>
             <span class="badge badge-el">
               <span class="el-dot" style="background:${elMeta.color}"></span>
               ${esc(getElementLabel(b.element))}
             </span>
-            <span class="badge ${isOptimal ? 'badge-verified' : 'badge-approx'}">${esc(verLabel + gapSuffix)}</span>
+            <span class="badge ${getVerificationBadgeClass(status)}">${esc(verLabel + gapSuffix)}</span>
+            ${hasExtVal ? `<span class="badge badge-verified">✓ Extern validiert</span>` : ''}
+            ${metaStatus === 'NICHT_NACHGEWIESEN' ? `<span class="badge badge-meta-none" title="Kein unabhängiger externer Community-META-Nachweis hinterlegt">${state.lang === 'en' ? 'No ext. META proof' : 'Kein ext. META-Nachweis'}</span>` : ''}
             ${ev.inactiveSecrets.length ? `<span class="badge badge-warn">⚠ ${ev.inactiveSecrets.length} inakt. Geheimnis</span>` : ''}
             ${ev.blockedSkills?.length ? `<span class="badge badge-warn">⚠ ${ev.blockedSkills.length} Skill-Konflikt</span>` : ''}
           </div>
           <h2 class="build-title">${esc(state.lang === 'en' ? b.titleEn : b.titleDe)}</h2>
           <p class="build-focus">${esc(state.lang === 'en' ? b.focusEn : b.focusDe)}</p>
+          <p class="build-certainty ${isOptimal ? 'is-optimal' : 'is-partial'}">${esc(certaintyText)}</p>
         </div>
         <button type="button" class="build-fav-btn ${isFav ? 'active' : ''}" data-fav-id="${esc(b.id)}" aria-label="Als Favorit merken" title="Set merken">★</button>
       </div>
@@ -388,6 +425,34 @@ function renderElementFilterStrip() {
     .join('');
 }
 
+function renderVerificationFilterStrip() {
+  const strip = document.getElementById('verificationFilterStrip');
+  if (!strip) return;
+  const counts = {};
+  for (const b of state.builds) {
+    const st = b.verificationStatus || 'NICHT_GEPRUEFT';
+    counts[st] = (counts[st] || 0) + 1;
+  }
+  const items = [
+    { id: 'ALL', label: state.lang === 'en' ? 'All Statuses' : 'Alle Status', count: state.builds.length },
+    ...VALID_VERIFICATION_STATUSES
+      .filter((st) => (counts[st] || 0) > 0 || st === 'RECHNERISCH_OPTIMAL' || st === 'TEILWEISE_GEPRUEFT')
+      .map((st) => ({
+        id: st,
+        label: VERIFICATION_LABELS[st]?.[state.lang === 'en' ? 'en' : 'de'] || st,
+        count: counts[st] || 0,
+      })),
+  ];
+  strip.innerHTML = items
+    .map((x) => `
+      <button type="button" class="chip ${state.verificationFilter === x.id ? 'active' : ''}" data-ver="${esc(x.id)}">
+        <span>${esc(x.label)}</span>
+        <span class="chip-count">${x.count}</span>
+      </button>
+    `)
+    .join('');
+}
+
 function matchesBuildQuery(build, q) {
   if (!q) return true;
   const w = state.catalog.weapons[build.weapon];
@@ -418,6 +483,7 @@ function renderBuilds() {
     if (state.weaponCategory !== 'ALL' && b.category !== state.weaponCategory) return false;
     if (state.modeFilter !== 'ALL' && b.categoryMode !== state.modeFilter) return false;
     if (state.elementFilter !== 'ALL' && b.element !== state.elementFilter) return false;
+    if (state.verificationFilter !== 'ALL' && (b.verificationStatus || 'NICHT_GEPRUEFT') !== state.verificationFilter) return false;
     return matchesBuildQuery(b, q);
   });
 
@@ -550,10 +616,10 @@ function renderOptimizerResults(top3, sm, ctx) {
   const w = state.catalog.weapons[ctx.weaponId];
   const modeMeta = OPTIMIZATION_MODES[ctx.mode];
 
-  const gapText = typeof sm.optimalityGapPct === 'number' ? `${sm.optimalityGapPct.toFixed(2)} %` : 'nicht berechnet (abgebrochen)';
-  const gapBadge = sm.isProvablyOptimal
-    ? `<span class="badge badge-verified">✓ Nachweislich optimal · Lücke 0,00 %</span>`
-    : `<span class="badge badge-approx">≈ Näherung · Lücke ${typeof sm.optimalityGapPct === 'number' ? `≤ ${sm.optimalityGapPct.toFixed(2)} %` : 'offen (abgebrochen)'}</span>`;
+  const gapText = typeof sm.optimalityGapPct === 'number' ? `${sm.optimalityGapPct.toFixed(2)} %` : 'offen (abgebrochen)';
+  const gapBadge = sm.isProvablyOptimal && sm.searchCompleted
+    ? `<span class="badge badge-verified">✓ Rechnerisch optimal · Lücke 0,00 %</span>`
+    : `<span class="badge badge-partial">◐ Teilweise geprüft · Lücke ${typeof sm.optimalityGapPct === 'number' ? `≤ ${sm.optimalityGapPct.toFixed(2)} %` : 'offen (abgebrochen)'}</span>`;
 
   const metaBanner = sm
     ? `<div class="info-box" style="margin-top:0">
@@ -562,7 +628,8 @@ function renderOptimizerResults(top3, sm, ctx) {
           ${gapBadge}
         </div>
         <p>
-          <strong>Verfahren:</strong> ${esc(sm.proofLabelDe)} (${esc(sm.strategy)})<br/>
+          <strong>Aussage:</strong> ${esc(sm.isProvablyOptimal && sm.searchCompleted ? 'Mathematisch optimal innerhalb des dokumentierten Suchraums und der verwendeten Berechnungsbedingungen.' : 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.')}<br/>
+          <strong>Verfahren:</strong> ${esc(sm.strategy)} · <strong>Abbruchgrund:</strong> ${esc(sm.terminationReason || (sm.isProvablyOptimal ? 'PROVEN_OPTIMAL' : 'TIME_LIMIT'))}<br/>
           <strong>Roh-Suchraum:</strong> ${fmtNum(sm.rawSpace)} → <strong>Verlustfreier Pareto-Raum:</strong> ${fmtNum(sm.paretoSpace)} →
           <strong>Bewertet:</strong> ${fmtNum(sm.evaluatedCount)} · <strong>Verlustfrei verworfen (B&amp;B):</strong> ${fmtNum(sm.prunedByBoundCount || 0)}<br/>
           <strong>Untere Schranke (LB):</strong> ${fmtNum(sm.lowerBound)} · <strong>Obere Schranke (UB):</strong> ${sm.upperBound != null ? fmtNum(sm.upperBound) : '—'} ·
@@ -576,15 +643,25 @@ function renderOptimizerResults(top3, sm, ctx) {
     .map((res) => {
       const ev = res.evaluation;
       const key = `opt-${res.rank}-${w.id}-${ctx.mode}`;
+      const ver = assessBuildVerification({
+        catalog: state.catalog,
+        weaponId: w.id,
+        armorIds: res.armorIds,
+        driftsmelts: res.driftsmelts,
+        mode: ctx.mode,
+        evaluation: ev,
+        searchMeta: res.rank === 1 ? sm : null,
+      });
       const bObj = {
         id: key,
         registryKey: key,
-        titleDe: `#${res.rank} Optimum · ${w.nameDe}`,
-        titleEn: `#${res.rank} Optimal · ${w.nameEn}`,
-        tagDe: res.rank === 1 ? `#1 ${modeMeta.nameDe}` : `#${res.rank} Alternative`,
+        titleDe: `#${res.rank} ${ver.isProvablyOptimal ? 'Optimum' : 'Kandidat'} · ${w.nameDe}`,
+        titleEn: `#${res.rank} ${ver.isProvablyOptimal ? 'Optimal' : 'Candidate'} · ${w.nameEn}`,
+        tagDe: res.rank === 1 ? ver.tagDe : `#${res.rank} Alternative`,
+        tagEn: res.rank === 1 ? ver.tagEn : `#${res.rank} Alternative`,
         categoryMode: ctx.mode,
-        focusDe: `${sm.proofLabelDe} · Score: ${fmtNum(res.objectiveScore)}${res.rank > 1 ? ` (${res.diffRealPct}% Praxis-DPS vs #1)` : ''}`,
-        focusEn: `${sm.strategy} · Score: ${fmtNum(res.objectiveScore)}`,
+        focusDe: `${modeMeta.nameDe} · Score: ${fmtNum(res.objectiveScore)}${res.rank > 1 ? ` (${res.diffRealPct}% Praxis-DPS vs #1)` : ''}`,
+        focusEn: `${modeMeta.nameEn} · Score: ${fmtNum(res.objectiveScore)}`,
         weapon: w.id,
         category: w.category,
         element: w.element,
@@ -596,8 +673,8 @@ function renderOptimizerResults(top3, sm, ctx) {
         styleAttackBonus: ctx.styleAttackBonus,
         styleElementBonus: ctx.styleElementBonus,
         styleAffinityBonus: ctx.styleAffinityBonus,
+        ...ver,
         searchMeta: sm,
-        verificationStatus: sm.isProvablyOptimal ? 'RECHNERISCH_OPTIMAL' : 'RECHNERISCH_GEPRUEFT',
         _eval: ev,
       };
       return renderBuildCard(bObj, { rank: res.rank, diffRealPct: res.diffRealPct });
@@ -828,16 +905,48 @@ function openDamageModal(buildKey) {
     ${altsHtml}
 
     <div class="info-box" style="margin-top:14px">
-      <h3>Berechnungsbedingungen, Suchverfahren &amp; Transparenz</h3>
-      <p>
+      <h3>Verifikation, Suchdiagnostik &amp; Nachweise</h3>
+      <div class="verif-banner ${b.isProvablyOptimal ? 'is-optimal' : 'is-partial'}">
+        ${esc(state.lang === 'en' ? (b.certaintyStatementEn || 'Best result found so far – optimality not proven.') : (b.certaintyStatementDe || 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.'))}
+      </div>
+      <div class="verif-grid">
+        <div class="verif-card">
+          <h4>A. Berechnungsqualität</h4>
+          <div><strong>Status:</strong> ${esc(b.verificationStatus || 'NICHT_GEPRUEFT')}</div>
+          <div><strong>Verfahren:</strong> ${esc(b.searchStrategy || b.searchMeta?.strategy || 'DIRECT_EVALUATION')}</div>
+          <div><strong>Abgeschlossen:</strong> ${b.searchCompleted ? 'Ja (vollständig)' : 'Nein (begrenzt)'}</div>
+          <div><strong>Abbruchgrund:</strong> ${esc(b.terminationReason || b.searchMeta?.terminationReason || '—')}</div>
+          <div><strong>Suchraum:</strong> ${b.rawSpace != null ? fmtNum(b.rawSpace) : '—'} → Pareto ${b.paretoSpace != null ? fmtNum(b.paretoSpace) : '—'}</div>
+          <div><strong>Bewertet / Verworfen:</strong> ${fmtNum(b.evaluatedCount ?? b.searchMeta?.evaluatedCount ?? 1)} / ${fmtNum(b.prunedByBoundCount ?? b.searchMeta?.prunedByBoundCount ?? 0)}</div>
+          <div><strong>Schranken (LB / UB):</strong> ${b.lowerBound != null ? fmtNum(b.lowerBound) : '—'} / ${b.upperBound != null ? fmtNum(b.upperBound) : '—'}</div>
+          <div><strong>Optimalitätslücke:</strong> ${typeof b.optimalityGapPct === 'number' ? `${b.optimalityGapPct.toFixed(2)} %` : 'offen'}</div>
+          <div><strong>Suchdauer:</strong> ${b.searchDurationMs != null ? `${fmtNum(b.searchDurationMs)} ms` : '—'}</div>
+        </div>
+        <div class="verif-card">
+          <h4>B. Build-Qualität</h4>
+          <div><strong>Modus-Passung:</strong> ${esc(b.buildQuality?.modeFit || '—')}</div>
+          <div><strong>Inaktive Geheimnisse:</strong> ${ev.inactiveSecrets.length}</div>
+          <div><strong>Blockierte Konflikte:</strong> ${ev.blockedSkills?.length || 0}</div>
+          <div><strong>Driftsmelts:</strong> ${ev.appliedDriftsmelts.length} / ${ev.totalDriftSlots} Slots</div>
+          <div><strong>Hinweise / Warnungen:</strong> ${(b.warnings || warningsHtml).length}</div>
+          <div><strong>Bewertung:</strong> ${esc(b.buildQuality?.summaryDe || '—')}</div>
+        </div>
+        <div class="verif-card">
+          <h4>C. META- &amp; Externe Nachweise</h4>
+          <div><strong>META-Nachweis:</strong> ${esc(b.metaEvidence?.status || 'NICHT_NACHGEWIESEN')}</div>
+          <div><strong>Extern validiert:</strong> ${b.validationFlags?.externallyValidated ? `Ja (${(b.validationSources || []).length})` : 'Nein'}</div>
+          <div><strong>Community-bestätigt:</strong> ${b.validationFlags?.communityConfirmed ? `Ja (${(b.metaEvidence?.communityReferences || []).length})` : 'Nein'}</div>
+          <div><strong>Geprüft am:</strong> ${esc(b.verificationDate || b.verifiedAt || '—')}</div>
+          <div><strong>Versionen:</strong> Katalog ${esc(b.catalogVersion || state.catalog.meta?.updatedAt || '—')} · Engine ${esc(b.engineVersion || '—')} · Opt ${esc(b.optimizerVersion || '—')}</div>
+          <div style="margin-top:4px">${esc(b.metaEvidence?.notesDe || 'Rein interne Berechnung ohne externen Build-Nachweis.')}</div>
+        </div>
+      </div>
+      <p style="margin-top:10px">
         <strong>Waffenprofil:</strong> ${esc(ev.profile.noteDe)}<br/>
         <strong>Trefferzonen-Modell:</strong> ${esc(ev.assumptions.hitzoneModel)} ·
         <strong>Element:</strong> ${esc(ev.assumptions.elementModel)} ·
-        <strong>Zeitfenster:</strong> ${esc(ev.assumptions.practiceWindow)}<br/>
-        <strong>Driftsmelts:</strong> ${ev.appliedDriftsmelts.length}/${ev.totalDriftSlots} Slots belegt ·
+        <strong>Zeitfenster:</strong> ${esc(ev.assumptions.practiceWindow)} ·
         <strong>Waffenstil-Bonus:</strong> ${ev.assumptions.styleBonusApplied ? 'Aktiv (benutzerdefiniert)' : '0 (Standard)'}
-        ${b.searchMeta ? `<br/><strong>Suchverfahren:</strong> ${esc(b.searchMeta.proofLabelDe)} (${fmtNum(b.searchMeta.evaluatedCount)} Kombinationen aus ${fmtNum(b.searchMeta.paretoSpace)} Pareto-Raum / ${fmtNum(b.searchMeta.rawSpace)} Roh-Raum)` : ''}
-        ${b.verifiedAt ? ` · <strong>Geprüft am:</strong> ${esc(b.verifiedAt)}` : ''}
       </p>
     </div>
   `;
@@ -986,12 +1095,27 @@ function checkSharedBuildHash() {
     SLOT_ORDER.forEach((s, i) => { armor[s] = raw.a[i]; });
     const w = state.catalog.weapons[raw.w];
     const sharedKey = 'shared-build';
+    const sharedEv = evaluateBuild(state.catalog, {
+      weaponId: w.id,
+      armorIds: armor,
+      weaponGrade: raw.wg || 10,
+      armorGrade: raw.ag || 8,
+      driftsmelts: raw.d || [],
+    });
+    const sharedVer = assessBuildVerification({
+      catalog: state.catalog,
+      weaponId: w.id,
+      armorIds: armor,
+      driftsmelts: raw.d || [],
+      mode: 'REAL_DPS',
+      evaluation: sharedEv,
+      searchMeta: null,
+    });
     const bObj = {
       id: sharedKey,
       registryKey: sharedKey,
       titleDe: `Geteiltes Build · ${w.nameDe}`,
       titleEn: `Shared Build · ${w.nameEn}`,
-      tagDe: 'GETEILT',
       categoryMode: 'REAL_DPS',
       focusDe: 'Per Direktlink geladenes Build',
       focusEn: 'Build loaded via direct link',
@@ -1002,7 +1126,10 @@ function checkSharedBuildHash() {
       armorGrade: raw.ag || 8,
       armor,
       driftsmelts: raw.d || [],
-      verificationStatus: 'RECHNERISCH_GEPRUEFT',
+      ...sharedVer,
+      tagDe: 'GETEILT',
+      tagEn: 'SHARED',
+      _eval: sharedEv,
     };
     state.buildRegistry.set(sharedKey, bObj);
     openDamageModal(sharedKey);
@@ -1176,6 +1303,21 @@ function renderSources() {
     .map((n) => `<li>${esc(n)}</li>`)
     .join('');
 
+  const auditBox = document.getElementById('phase4AuditSummary');
+  if (auditBox && state.auditReport) {
+    const r = state.auditReport;
+    auditBox.innerHTML = `
+      <div class="sync-entry">
+        <strong>Phase-4 Audit (${esc(r.generatedAt?.slice(0, 10) || '')})</strong> · Engine ${esc(r.engineVersion)} · Optimizer ${esc(r.optimizerVersion)}<br/>
+        Geprüfte Builds: <strong>${r.totalBuildsRecalculated}</strong> ·
+        Rechnerisch optimal (0,00 %): <strong>${r.provablyOptimalCount}</strong> ·
+        Teilweise geprüft: <strong>${r.statusCounts?.TEILWEISE_GEPRUEFT || 0}</strong> ·
+        Korrigierte S+ META Labels: <strong>${r.correctedSPlusMetaCount}</strong><br/>
+        Optimalitätslücke: Min <strong>${r.optimalityGapStats?.minPct ?? '—'} %</strong> · Median <strong>${r.optimalityGapStats?.medianPct ?? '—'} %</strong> · Ø <strong>${r.optimalityGapStats?.avgPct ?? '—'} %</strong> · Max <strong>${r.optimalityGapStats?.maxPct ?? '—'} %</strong>
+      </div>
+    `;
+  }
+
   const logBox = document.getElementById('syncLogContainer');
   if (!state.syncLog.length) {
     logBox.textContent = 'Noch kein Sync-Protokoll vorhanden.';
@@ -1256,6 +1398,7 @@ function bindEvents() {
       renderWeaponCategoryStrip();
       renderModeFilterStrip();
       renderElementFilterStrip();
+      renderVerificationFilterStrip();
       renderBuilds();
       initOptimizerControls();
       if (state.tab === 'catalog') {
@@ -1295,6 +1438,14 @@ function bindEvents() {
     if (!chip) return;
     state.elementFilter = chip.dataset.el;
     renderElementFilterStrip();
+    renderBuilds();
+  });
+
+  document.getElementById('verificationFilterStrip')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-ver]');
+    if (!chip) return;
+    state.verificationFilter = chip.dataset.ver;
+    renderVerificationFilterStrip();
     renderBuilds();
   });
 
@@ -1384,9 +1535,11 @@ function bindEvents() {
         evaluation: e.evaluation,
       }));
       const sm = {
-        strategy: 'PARETO_BEAM_PLUS_2SLOT_CANCELLED',
+        strategy: 'PARETO_BNB_CANCELLED',
+        searchCompleted: false,
+        terminationReason: TERMINATION_REASONS.CANCELLED,
         isProvablyOptimal: false,
-        proofLabelDe: 'Abgebrochen (Zwischenergebnis aus Pareto-Beam + 2-Slot-Verfeinerung)',
+        proofLabelDe: 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen (Abgebrochen)',
         rawSpace: 2373046875,
         paretoSpace: 0,
         evaluatedCount: 0,
@@ -1470,14 +1623,16 @@ async function init() {
   bindEvents();
 
   try {
-    const [catalogRes, buildsRes, logRes] = await Promise.all([
+    const [catalogRes, buildsRes, logRes, auditRes] = await Promise.all([
       fetch('./data/mhn-catalog.json'),
       fetch('./data/meta-builds.json'),
       fetch('./data/sync-log.json').catch(() => null),
+      fetch('./data/phase4-audit-report.json').catch(() => null),
     ]);
     state.catalog = await catalogRes.json();
     state.builds = await buildsRes.json();
     state.syncLog = logRes && logRes.ok ? await logRes.json() : [];
+    state.auditReport = auditRes && auditRes.ok ? await auditRes.json() : null;
 
     const meta = state.catalog.meta;
     document.getElementById('dataStamp').textContent =
@@ -1490,6 +1645,7 @@ async function init() {
     renderWeaponCategoryStrip();
     renderModeFilterStrip();
     renderElementFilterStrip();
+    renderVerificationFilterStrip();
     renderBuilds();
     initOptimizerControls();
     renderSources();

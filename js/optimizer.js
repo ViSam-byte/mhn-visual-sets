@@ -30,12 +30,15 @@ import {
   STATUS_TO_ATTACK_SKILL,
   STATUS_TO_EXPLOIT_SKILL,
   WEAPON_PROFILES,
+  GUNLANCE_SHELL_SPECS,
   getWeaponAtGrade,
   getArmorAtGrade,
+  getSkillEffect,
   buildSkillAggregateFromMap,
   evaluateAggregatedBuild,
   evaluateBuild,
 } from './engine.js';
+import { TERMINATION_REASONS, computeOptimalityGapPct } from './verification.js';
 
 export const OPTIMIZATION_MODES = {
   MAX_DPS: {
@@ -545,12 +548,230 @@ export function makeObjective(mode, weapon, requiredSkills = {}, useCustomDps = 
 }
 
 /**
+ * Precompute convex-safe maximum marginal rate per level for Step ①/② (raw), Step ④ (element),
+ * and Step ⑧ (global multipliers).
+ * Guarantees for EVERY valid 5-piece + driftsmelt completion:
+ *   rawMult1(completion)   <= baseSpecRawPct + prefixRawPct + suffixRawPctCap[depth] + driftRawPct + 0.002
+ *   flatRaw(completion)    <= prefixFlatRaw + suffixFlatRawCap[depth] + driftFlatRaw + 1
+ *   elePct(completion)     <= baseSpecElePct + prefixElePct + suffixElePctCap[depth] + driftElePct + 0.002
+ *   flatEle(completion)    <= prefixFlatEle + suffixFlatEleCap[depth] + driftFlatEle + 1
+ *   globalMult(completion) <= 1.0 + prefixGlobalSum + suffixGlobalPctCap[depth] + driftGlobalSum + 0.003
+ * Zero-loophole algebraic proof: every skill's contribution is upper-bounded by
+ *   level * max_{k=1..maxL}(effect(k) / k) * maxUptime(skill, weapon, mode, customConditions),
+ * even if the skill was inactive in the partial prefix and unlocked by a later slot!
+ */
+function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode, relevantSet, relevantDriftSkills, customConditions) {
+  const profile = WEAPON_PROFILES[weapon.category] || WEAPON_PROFILES.LONG_SWORD;
+  const isBowgun = weapon.category === 'LIGHT_BOWGUN' || weapon.category === 'HEAVY_BOWGUN';
+  const isElemWeapon = ELEMENT_TYPES.includes(weapon.element);
+  const isStatusWeapon = STATUS_TYPES.includes(weapon.element);
+  const useMaxUptime = mode === 'MAX_DPS' || mode === 'ENDGAME' || Boolean(customConditions);
+  const activeExploitSkill = isStatusWeapon ? STATUS_TO_EXPLOIT_SKILL[weapon.element] : null;
+
+  const maxRateVal = (skId, idx = 0, fallbackVal = 0) => {
+    const sk = catalog.skills?.[skId];
+    if (!sk?.effects?.length) return fallbackVal;
+    let best = 0;
+    for (let lv = 1; lv <= sk.effects.length; lv++) {
+      const val = sk.effects[lv - 1]?.[idx] || fallbackVal;
+      const r = val / lv;
+      if (r > best) best = r;
+    }
+    return best;
+  };
+  const maxRatePct = (skId, idx = 0, fallbackVal = 0) => maxRateVal(skId, idx, fallbackVal) / 100;
+
+  // --- Step ① rawMult1 rates ---
+  const rawPctRateMap = new Map();
+  const addRawPct = (skId, r) => { if (r > 0) rawPctRateMap.set(skId, r); };
+  addRawPct('BURST', maxRatePct('BURST', 2) * (useMaxUptime ? 1.0 : profile.burstUptime));
+  addRawPct('BURST_SECRET', maxRatePct('BURST_SECRET', 0) * (useMaxUptime ? 1.0 : profile.burstUptime));
+  if (profile.guardUptime > 0) addRawPct('OFFENSIVE_GUARD', maxRatePct('OFFENSIVE_GUARD', 0) * (useMaxUptime ? 1.0 : profile.guardUptime));
+  if (useMaxUptime) addRawPct('HEROICS', maxRatePct('HEROICS', 0));
+  addRawPct('RESENTMENT', maxRatePct('RESENTMENT', 1) * (useMaxUptime ? 1.0 : 0.18));
+  if (isStatusWeapon) addRawPct('BUILDUP_BOOST', maxRatePct('BUILDUP_BOOST', 0) * (useMaxUptime ? 1.0 : 0.95));
+  addRawPct('HEAD_ON_FIGHT', maxRatePct('HEAD_ON_FIGHT', 0) * (useMaxUptime ? 1.0 : 0.35));
+  addRawPct('MOVE_FORWARD_STRENGTHEN', maxRatePct('MOVE_FORWARD_STRENGTHEN', 0) * (useMaxUptime ? 1.0 : 0.42));
+
+  // --- Step ② flatRaw rates ---
+  const flatRawRateMap = new Map();
+  const addFlatRaw = (skId, r) => { if (r > 0) flatRawRateMap.set(skId, r); };
+  addFlatRaw('ATTACK_BOOST', maxRateVal('ATTACK_BOOST', 0));
+  addFlatRaw('ATTACK_BOOST_SECRET', maxRateVal('ATTACK_BOOST_SECRET', 0));
+  if (isBowgun) {
+    let totalCap = 0; let normalCap = 0;
+    for (const a of (weapon.spec?.ammo || [])) { const c = a.cap || 1; totalCap += c; if (a.type === 'NORMAL') normalCap += c; }
+    const normShare = totalCap > 0 ? normalCap / totalCap : 0;
+    if (normShare > 0) addFlatRaw('ENHANCEMENT_NORMAL_AMMO', maxRateVal('ENHANCEMENT_NORMAL_AMMO', 0) * normShare);
+  }
+  if (customConditions?.groupHunt) addFlatRaw('MULTI_ATTACK_BOOST', maxRateVal('MULTI_ATTACK_BOOST', 0));
+  addFlatRaw('ATTACK_UP_CRITICAL_DOWN', maxRateVal('ATTACK_UP_CRITICAL_DOWN', 0));
+  addFlatRaw('BRAVERY', maxRateVal('BRAVERY', 0) * (useMaxUptime ? 1.0 : ((75 - 18) / 75)));
+  if (useMaxUptime) addFlatRaw('PEAK_PERFORMANCE', maxRateVal('PEAK_PERFORMANCE', 0));
+  addFlatRaw('RISING_TIDE', maxRateVal('RISING_TIDE', 0) * (useMaxUptime ? 1.0 : 0.72));
+  addFlatRaw('HELLFIRE_CLOAK', maxRateVal('HELLFIRE_CLOAK', 0) * (useMaxUptime ? 1.0 : 0.50));
+  if (weapon.element === 'PARALYSIS') addFlatRaw('PARALYTIC_SURGE', maxRateVal('PARALYTIC_SURGE', 0) * (useMaxUptime ? 1.0 : 0.50));
+
+  // --- Step ④ elePct & flatEle rates ---
+  const elePctRateMap = new Map();
+  const flatEleRateMap = new Map();
+  if (isElemWeapon) {
+    for (const eldSk of ELEMENT_TO_ELDER_SKILLS[weapon.element] || []) {
+      const r = maxRatePct(eldSk, 0);
+      if (r > 0) elePctRateMap.set(eldSk, r);
+    }
+    if (profile.chargeRatio > 0) {
+      const r = maxRatePct('CHARGE_MASTER', 0) * (useMaxUptime ? Math.min(1.0, profile.chargeRatio + 0.12) : profile.chargeRatio);
+      if (r > 0) elePctRateMap.set('CHARGE_MASTER', r);
+    }
+    const atkSk = ELEMENT_TO_ATTACK_SKILL[weapon.element];
+    if (atkSk) flatEleRateMap.set(atkSk, maxRateVal(atkSk, 0));
+    const secSk = ELEMENT_TO_SECRET_SKILL[weapon.element];
+    if (secSk) flatEleRateMap.set(secSk, Math.max(maxRateVal(secSk, 0), maxRateVal(secSk, 1)));
+    const vitalSk = ELEMENT_TO_VITAL_SKILL[weapon.element];
+    if (vitalSk) {
+      const maxHpFactor = Math.round(150 * (useMaxUptime ? 1.0 : 0.80));
+      flatEleRateMap.set(vitalSk, maxRateVal(vitalSk, 1) * maxHpFactor);
+    }
+  }
+
+  // --- Step ⑧ globalMult rates ---
+  const globalSkillRateMap = new Map();
+  const addGlobalRate = (skId, rate) => {
+    if (rate > 0) globalSkillRateMap.set(skId, rate);
+  };
+
+  addGlobalRate('RESUSCITATE', maxRatePct('RESUSCITATE', 0) * (useMaxUptime ? 1.0 : 0.85));
+  addGlobalRate('COALESCENCE', maxRatePct('COALESCENCE', 0) * (useMaxUptime ? 0.60 : 0.30));
+  addGlobalRate('BREAK_ATTACK_BOOST', maxRatePct('BREAK_ATTACK_BOOST', 0) * (useMaxUptime ? 1.0 : ((75 - 32) / 75)));
+  addGlobalRate('FIGHTING_SPIRIT', maxRatePct('FIGHTING_SPIRIT', 0) * (useMaxUptime ? 1.0 : Math.min(1, (20 / 75) * 1.35)));
+  addGlobalRate('NERGIGANTE_GREED', maxRatePct('NERGIGANTE_GREED', 0) * 1.0);
+  addGlobalRate('DISABLE_PERFECT_EVADE', maxRatePct('DISABLE_PERFECT_EVADE', 0) * 1.0);
+  addGlobalRate('AMATSU_STORM_EDGE', maxRatePct('AMATSU_STORM_EDGE', 0, 20) * (useMaxUptime ? 1.0 : 0.70));
+  addGlobalRate('SNEAK_ATTACK', maxRatePct('SNEAK_ATTACK', 0) * (useMaxUptime ? 1.0 : 0.30));
+  addGlobalRate('PERFECT_EVADE_ATTACK_BOOST', maxRatePct('PERFECT_EVADE_ATTACK_BOOST', 0) * (useMaxUptime ? 0.50 : Math.min(1, profile.evadeCounterRate * 0.40)));
+  addGlobalRate('BURST_DODGER', maxRatePct('BURST_DODGER', 0) * (useMaxUptime ? 1.0 : Math.min(1, profile.evadeCounterRate)));
+  addGlobalRate('SP_UNDERCURRENT', maxRatePct('SP_UNDERCURRENT', 0) * (useMaxUptime ? 1.0 : 0.62));
+  addGlobalRate('POWER_BURST', maxRatePct('POWER_BURST', 0) * (useMaxUptime ? 0.80 : 0.35));
+  if (profile.timedChargeShare > 0) {
+    addGlobalRate('JUST_CHARGE', maxRatePct('JUST_CHARGE', 0) * (useMaxUptime ? profile.timedChargeShare : profile.timedChargeShare * 0.55));
+  }
+  addGlobalRate('BLOODBLIGHT_CLOAK', maxRatePct('BLOODBLIGHT_CLOAK', 0) * (useMaxUptime ? 1.0 : 0.65));
+  addGlobalRate('SPECIAL_BOOST', maxRatePct('SPECIAL_BOOST', 0) * profile.spShare);
+  addGlobalRate('SP_MOVE_BOOST_SECRET', maxRatePct('SP_MOVE_BOOST_SECRET', 0) * profile.spShare);
+  if (profile.ranged) {
+    addGlobalRate('CRITICAL_RANGE_BOOST', maxRatePct('CRITICAL_RANGE_BOOST', 0) * (useMaxUptime ? 1.0 : 0.78));
+  }
+  if (profile.morphShare > 0) {
+    addGlobalRate('MORPH_BOOST', maxRatePct('MORPH_BOOST', 1) * (useMaxUptime ? 1.0 : 0.75));
+    addGlobalRate('MORPH_ATTACK_BOOST', maxRatePct('MORPH_ATTACK_BOOST', 0) * profile.morphShare);
+  }
+  if (profile.aerialShare > 0) {
+    addGlobalRate('AIRBORNE', maxRatePct('AIRBORNE', 0) * profile.aerialShare);
+  }
+  if (profile.bluntShare > 0) {
+    addGlobalRate('CHARGE_UP', maxRatePct('CHARGE_UP', 0) * (useMaxUptime ? profile.bluntShare : profile.bluntShare * 0.48));
+  }
+  addGlobalRate('LOCK_ON_ENHANCEMENT', 0.08 * (useMaxUptime ? 1.0 : (profile.needsLockOn ? 0.78 : 0.72)));
+  if (activeExploitSkill) {
+    const baseUp = weapon.element === 'POISON' ? (useMaxUptime ? 1.0 : 0.38)
+      : weapon.element === 'PARALYSIS' ? (useMaxUptime ? 0.45 : 0.16)
+      : weapon.element === 'BLAST' ? (useMaxUptime ? 0.375 : 0.14)
+      : (useMaxUptime ? 0.33 : 0.10);
+    addGlobalRate(activeExploitSkill, maxRatePct(activeExploitSkill, 0) * baseUp);
+  }
+  if (isBowgun) {
+    addGlobalRate('ENDING_SHOT', maxRatePct('ENDING_SHOT', 0) * 0.35);
+    addGlobalRate('ENHANCEMENT_SLICING_AMMO', maxRatePct('ENHANCEMENT_SLICING_AMMO', 0) * 1.0);
+  }
+
+  const perSlotMaxRawPct = new Array(5).fill(0);
+  const perSlotMaxFlatRaw = new Array(5).fill(0);
+  const perSlotMaxElePct = new Array(5).fill(0);
+  const perSlotMaxFlatEle = new Array(5).fill(0);
+  const perSlotMaxGlobalPct = new Array(5).fill(0);
+
+  for (let d = 0; d < 5; d++) {
+    const slot = SLOT_ORDER[d];
+    for (const a of paretoBySlot[slot]) {
+      const snap = snapCache.get(a.id);
+      let pRawPct = 0; let pFlatRaw = 0; let pElePct = 0; let pFlatEle = 0; let pGlobalPct = 0;
+      for (const sk of snap.skills) {
+        if (!relevantSet.has(sk.id)) continue;
+        const r1 = rawPctRateMap.get(sk.id); if (r1) pRawPct += sk.level * r1;
+        const r2 = flatRawRateMap.get(sk.id); if (r2) pFlatRaw += sk.level * r2;
+        const r3 = elePctRateMap.get(sk.id); if (r3) pElePct += sk.level * r3;
+        const r4 = flatEleRateMap.get(sk.id); if (r4) pFlatEle += sk.level * r4;
+        const r5 = globalSkillRateMap.get(sk.id); if (r5) pGlobalPct += sk.level * r5;
+      }
+      if (pRawPct > perSlotMaxRawPct[d]) perSlotMaxRawPct[d] = pRawPct;
+      if (pFlatRaw > perSlotMaxFlatRaw[d]) perSlotMaxFlatRaw[d] = pFlatRaw;
+      if (pElePct > perSlotMaxElePct[d]) perSlotMaxElePct[d] = pElePct;
+      if (pFlatEle > perSlotMaxFlatEle[d]) perSlotMaxFlatEle[d] = pFlatEle;
+      if (pGlobalPct > perSlotMaxGlobalPct[d]) perSlotMaxGlobalPct[d] = pGlobalPct;
+    }
+  }
+
+  const makeSuffix = (arr) => {
+    const out = new Array(6).fill(0);
+    for (let d = 4; d >= 0; d--) out[d] = out[d + 1] + arr[d];
+    return out;
+  };
+
+  let maxDriftRawPct = 0; let maxDriftFlatRaw = 0; let maxDriftElePct = 0; let maxDriftFlatEle = 0; let maxDriftGlobalRate = 0;
+  for (const dSk of relevantDriftSkills) {
+    maxDriftRawPct = Math.max(maxDriftRawPct, rawPctRateMap.get(dSk) || 0);
+    maxDriftFlatRaw = Math.max(maxDriftFlatRaw, flatRawRateMap.get(dSk) || 0);
+    maxDriftElePct = Math.max(maxDriftElePct, elePctRateMap.get(dSk) || 0);
+    maxDriftFlatEle = Math.max(maxDriftFlatEle, flatEleRateMap.get(dSk) || 0);
+    maxDriftGlobalRate = Math.max(maxDriftGlobalRate, globalSkillRateMap.get(dSk) || 0);
+  }
+
+  // Weapon built-in Step ① & Step ④ bonuses (Hunting Horn melodies & Switch Axe phials)
+  let baseSpecRawPct = 0;
+  let baseSpecElePct = 0;
+  if (weapon.category === 'HUNTING_HORN' && Array.isArray(weapon.spec?.melodies)) {
+    for (const m of weapon.spec.melodies) {
+      if (m.includes('ATTACK_UP_L')) baseSpecRawPct = Math.max(baseSpecRawPct, 0.20 * (useMaxUptime ? 1.0 : 0.80));
+      else if (m.includes('ATTACK_UP')) baseSpecRawPct = Math.max(baseSpecRawPct, 0.15 * (useMaxUptime ? 1.0 : 0.80));
+      if (m.includes('ELEMENT_UP') || m.includes('ELEMENTAL_ATTACK_UP')) baseSpecElePct = Math.max(baseSpecElePct, 0.20 * (useMaxUptime ? 1.0 : 0.80));
+    }
+  }
+  if (weapon.category === 'SWITCH_AXE') {
+    if (weapon.spec?.phialType === 'POWER') baseSpecRawPct += 0.15 * 0.55;
+    else if (weapon.spec?.phialType === 'POWER_ELEMENT') baseSpecElePct += 0.25 * 0.55;
+  }
+
+  const gunlanceShellShare = weapon.category === 'GUNLANCE'
+    ? (GUNLANCE_SHELL_SPECS[weapon.spec?.shellingType || 'NORMAL'] || GUNLANCE_SHELL_SPECS.NORMAL).shellShare
+    : 0;
+
+  return {
+    rawPctRateMap, flatRawRateMap, elePctRateMap, flatEleRateMap, globalSkillRateMap,
+    suffixRawPctCap: makeSuffix(perSlotMaxRawPct),
+    suffixFlatRawCap: makeSuffix(perSlotMaxFlatRaw),
+    suffixElePctCap: makeSuffix(perSlotMaxElePct),
+    suffixFlatEleCap: makeSuffix(perSlotMaxFlatEle),
+    suffixGlobalPctCap: makeSuffix(perSlotMaxGlobalPct),
+    maxDriftRawPct, maxDriftFlatRaw, maxDriftElePct, maxDriftFlatEle, maxDriftGlobalRate,
+    baseSpecRawPct, baseSpecElePct, gunlanceShellShare,
+    powerhouseRatePct: maxRatePct('POWERHOUSE', 0) * (useMaxUptime ? 1.0 : 0.72),
+  };
+}
+
+/**
  * Compute a mathematically admissible upper bound for ANY valid completion of slots `depth..4`
  * (including any valid allocation of all remaining driftsmelt slots!).
+ *
+ * Uses the minimum of:
+ *   (1) Skill-Envelope Relaxation (exact component-wise max per skill across remaining slots)
+ *   (2) Per-Slot Convex-Safe Additive Bucket Caps on Step ①/② Raw, Step ④ Element, and Step ⑧ Global
+ *       (prevents one imaginary slot from simultaneously supplying 15 incompatible high-tier skills,
+ *       while remaining 100.00% mathematically admissible!)
  */
 function computeArmorSuffixUpperBound(
   catalog, weapon, weaponSnap, baseEvalCfg, objectiveFn,
-  curRawMap, curSlots, depth, suffixMax, suffixMaxSlots, suffixConflictReachable,
+  curRawMap, curSlots, depth, suffixMax, suffixMaxSlots, bucketCaps,
   autoDriftsmelt, relevantDriftSkills
 ) {
   const ubMap = { ...curRawMap };
@@ -559,7 +780,6 @@ function computeArmorSuffixUpperBound(
     ubMap[sk] = (ubMap[sk] || 0) + lvl;
   }
 
-  // If driftsmelts are enabled, allow EVERY eligible driftstone skill to simultaneously gain up to totalMaxSlots
   const totalMaxSlots = curSlots + suffixMaxSlots[depth];
   if (autoDriftsmelt && totalMaxSlots > 0) {
     for (const dSk of relevantDriftSkills) {
@@ -567,27 +787,107 @@ function computeArmorSuffixUpperBound(
     }
   }
 
-  // To guarantee 100% admissibility even when conflict-sensitive skills exist in remaining slots:
-  // 1) Evaluate WITHOUT Nergigante/Reckless disabling any other skills (strictly >= real score!)
-  const evalRelaxed = (map, overrideAff) => {
-    const agg = buildSkillAggregateFromMap(catalog, map, { totalDriftSlots: totalMaxSlots });
-    // Clear blockedSkills in upper-bound relaxation so having Nergigante/Reckless in envelope NEVER lowers UB!
-    agg.blockedSkills = [];
-    const cfg = overrideAff !== undefined ? { ...baseEvalCfg, _overrideAffinity: overrideAff } : baseEvalCfg;
-    return objectiveFn(evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, cfg));
+  // Exact, zero-loophole algebraic upper bounds for Step ①/② Raw, Step ④ Element, and Step ⑧ Global
+  let prefixRawPct = 0; let prefixFlatRaw = 0; let prefixElePct = 0; let prefixFlatEle = 0; let prefixGlobalPct = 0;
+  for (const [sk, lvl] of Object.entries(curRawMap)) {
+    if (lvl <= 0) continue;
+    const r1 = bucketCaps.rawPctRateMap.get(sk); if (r1) prefixRawPct += lvl * r1;
+    const r2 = bucketCaps.flatRawRateMap.get(sk); if (r2) prefixFlatRaw += lvl * r2;
+    const r3 = bucketCaps.elePctRateMap.get(sk); if (r3) prefixElePct += lvl * r3;
+    const r4 = bucketCaps.flatEleRateMap.get(sk); if (r4) prefixFlatEle += lvl * r4;
+    const r5 = bucketCaps.globalSkillRateMap.get(sk); if (r5) prefixGlobalPct += lvl * r5;
+  }
+
+  const dSlots = autoDriftsmelt ? totalMaxSlots : 0;
+  const maxAllowedRawPct = bucketCaps.baseSpecRawPct + prefixRawPct + bucketCaps.suffixRawPctCap[depth] + dSlots * bucketCaps.maxDriftRawPct + 0.002;
+  const maxAllowedFlatRaw = prefixFlatRaw + bucketCaps.suffixFlatRawCap[depth] + dSlots * bucketCaps.maxDriftFlatRaw + 1;
+  const maxPowerhouseLvl = Math.min(catalog.skills?.POWERHOUSE?.maxLevel || 5, ubMap.POWERHOUSE || 0);
+  const maxEfficacyMult = 1.0 + maxPowerhouseLvl * bucketCaps.powerhouseRatePct;
+  const styleAtk = weapon.styleCustomizable ? (Number(baseEvalCfg.styleAttackBonus) || 0) : 0;
+  const baseRaw = weaponSnap.attack + styleAtk;
+  const maxAllowedEffectiveRaw = Math.ceil((baseRaw * (1 + maxAllowedRawPct) + maxAllowedFlatRaw) * maxEfficacyMult);
+
+  const styleEle = weapon.styleCustomizable ? (Number(baseEvalCfg.styleElementBonus) || 0) : 0;
+  const baseEle = ELEMENT_TYPES.includes(weapon.element) ? (weaponSnap.elementAttack + styleEle) : 0;
+  const maxAllowedElePct = bucketCaps.baseSpecElePct + prefixElePct + bucketCaps.suffixElePctCap[depth] + dSlots * bucketCaps.maxDriftElePct + 0.002;
+  const maxAllowedFlatEle = prefixFlatEle + bucketCaps.suffixFlatEleCap[depth] + dSlots * bucketCaps.maxDriftFlatEle + 1;
+  const maxAllowedEffectiveEle = baseEle > 0 ? Math.ceil(baseEle * (1 + maxAllowedElePct) + maxAllowedFlatEle) : 0;
+
+  const maxAllowedGlobalMult = 1.0 + prefixGlobalPct + bucketCaps.suffixGlobalPctCap[depth] + dSlots * bucketCaps.maxDriftGlobalRate + 0.003;
+
+  const mode = baseEvalCfg.mode;
+  const fastUbBaseCfg = {
+    ...baseEvalCfg,
+    _fast: true,
+    _skipMax: mode !== 'MAX_DPS' && mode !== 'ENDGAME',
+    _skipReal: mode === 'MAX_DPS',
   };
 
-  // Evaluate normal positive-affinity corner (+100% if reachable, else natural max positive affinity)
+  const evalRelaxed = (map, overrideAff) => {
+    const agg = buildSkillAggregateFromMap(catalog, map, { totalDriftSlots: totalMaxSlots });
+    agg.blockedSkills = [];
+    const cfg = overrideAff !== undefined ? { ...fastUbBaseCfg, _overrideAffinity: overrideAff } : fastUbBaseCfg;
+    const ev = evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, cfg);
+
+    // Apply provably admissible tightening across Step ①/② Raw, Step ④ Element, and Step ⑧ Global
+    const tightenDps = (d) => {
+      let rawScale = 1.0;
+      let eleScale = 1.0;
+
+      if (d.effectiveRaw > maxAllowedEffectiveRaw && d.effectiveRaw > 0) {
+        const rRaw = maxAllowedEffectiveRaw / d.effectiveRaw;
+        // For Gunlance, shelling part does not depend on effectiveRaw — keep shellShare unscaled!
+        rawScale *= bucketCaps.gunlanceShellShare > 0
+          ? ((1 - bucketCaps.gunlanceShellShare) * rRaw + bucketCaps.gunlanceShellShare)
+          : rRaw;
+      }
+
+      if (d.effectiveElement > maxAllowedEffectiveEle && (d.effectiveElement + d.eleCritBonusDamage) > 0) {
+        eleScale *= (maxAllowedEffectiveEle + d.eleCritBonusDamage) / (d.effectiveElement + d.eleCritBonusDamage);
+      }
+
+      const denom = d.globalMultiplier - 0.001;
+      if (denom > maxAllowedGlobalMult && denom > 0) {
+        const gRatio = maxAllowedGlobalMult / denom;
+        rawScale *= gRatio;
+        eleScale *= gRatio;
+      }
+
+      if (rawScale < 1.0 || eleScale < 1.0) {
+        const rDmg = Math.ceil(d.rawDamage * rawScale);
+        const eDmg = Math.ceil(d.elementDamage * eleScale);
+        return {
+          ...d,
+          rawDamage: rDmg,
+          elementDamage: eDmg,
+          totalDamage: rDmg + eDmg,
+          globalMultiplier: Math.min(d.globalMultiplier, maxAllowedGlobalMult),
+        };
+      }
+      return d;
+    };
+
+    const tightenedEv = {
+      ...ev,
+      maxDps: tightenDps(ev.maxDps),
+      realDps: tightenDps(ev.realDps),
+      customDps: ev.customDps ? tightenDps(ev.customDps) : null,
+    };
+    if (ev.realDps.totalDamage > 0 && tightenedEv.realDps.totalDamage < ev.realDps.totalDamage) {
+      const r = tightenedEv.realDps.totalDamage / ev.realDps.totalDamage;
+      tightenedEv.farmScore = Math.ceil(ev.farmScore * r);
+      tightenedEv.statusScore = Math.ceil(ev.statusScore * r);
+    }
+    return objectiveFn(tightenedEv);
+  };
+
   let ub = evalRelaxed(ubMap, undefined);
 
-  // If Critical Ferocity is reachable in current or remaining slots, also test max-negative-affinity corner (-100%)
   if ((ubMap.BRUTAL_STRIKE || 0) > 0) {
     const ubNeg = evalRelaxed(ubMap, -100);
     if (ubNeg > ub) ub = ubNeg;
   }
 
-  // If Heroics/Reckless hurts Comfort score, also evaluate WITHOUT those comfort-penalizing skills if not already forced in prefix!
-  const mode = baseEvalCfg.mode;
   if (mode === 'COMFORT') {
     let stripped = false;
     const cleanMap = { ...ubMap };
@@ -866,6 +1166,8 @@ export function optimizeBuilds(catalog, options) {
     }
   }
 
+  const bucketCaps = buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode, relevantSet, relevantDriftSkills, customConditions);
+
   // Initial weapon skill map
   const weaponBaseMap = {};
   for (const s of weaponSnap.skills || []) weaponBaseMap[s.id] = (weaponBaseMap[s.id] || 0) + s.level;
@@ -874,29 +1176,38 @@ export function optimizeBuilds(catalog, options) {
   const heap = new MaxHeap();
   const rootUb = computeArmorSuffixUpperBound(
     catalog, weapon, weaponSnap, baseEvalCfg, objective,
-    weaponBaseMap, 0, 0, suffixMax, suffixMaxSlots, null, autoDriftsmelt, relevantDriftSkills
+    weaponBaseMap, 0, 0, suffixMax, suffixMaxSlots, bucketCaps, autoDriftsmelt, relevantDriftSkills
   );
 
   heap.push({ depth: 0, armorIds: {}, rawMap: weaponBaseMap, slots: 0, ub: rootUb });
 
   let bnbNodesExpanded = 0;
   let prunedByBoundCount = 0;
-  let cancelled = false;
+  let terminationReason = TERMINATION_REASONS.PROVEN_OPTIMAL;
+  const tBnb0 = performance.now();
 
   while (heap.size > 0) {
     const top = heap.peek();
     // Global termination condition: ALL remaining open nodes have UB <= LB!
     if (top.ub <= lowerBound + 1e-6) {
-      // Every remaining node in heap is mathematically proven <= LB!
       while (heap.size > 0) {
         const rem = heap.pop();
         prunedByBoundCount += suffixSubtreeSize[rem.depth];
       }
+      terminationReason = TERMINATION_REASONS.PROVEN_OPTIMAL;
       break;
     }
 
-    if (bnbNodesExpanded >= maxBnbNodes || (performance.now() - t0) >= maxBnbMs || shouldCancel()) {
-      cancelled = true;
+    if (shouldCancel()) {
+      terminationReason = TERMINATION_REASONS.CANCELLED;
+      break;
+    }
+    if (bnbNodesExpanded >= maxBnbNodes) {
+      terminationReason = TERMINATION_REASONS.NODE_LIMIT;
+      break;
+    }
+    if ((performance.now() - tBnb0) >= maxBnbMs) {
+      terminationReason = TERMINATION_REASONS.TIME_LIMIT;
       break;
     }
 
@@ -935,7 +1246,7 @@ export function optimizeBuilds(catalog, options) {
         }
         const childUb = computeArmorSuffixUpperBound(
           catalog, weapon, weaponSnap, baseEvalCfg, objective,
-          nextMap, nextSlots, nextDepth, suffixMax, suffixMaxSlots, null, autoDriftsmelt, relevantDriftSkills
+          nextMap, nextSlots, nextDepth, suffixMax, suffixMaxSlots, bucketCaps, autoDriftsmelt, relevantDriftSkills
         );
         if (childUb <= lowerBound + 1e-6) {
           prunedByBoundCount += suffixSubtreeSize[nextDepth];
@@ -947,34 +1258,32 @@ export function optimizeBuilds(catalog, options) {
 
     if (onProgress && bnbNodesExpanded % 150 === 0) {
       const curUb = heap.size > 0 ? Math.max(lowerBound, heap.peek().ub) : lowerBound;
-      const curGap = curUb > 0 ? Math.max(0, ((curUb - lowerBound) / curUb) * 100) : 0;
+      const curGap = computeOptimalityGapPct(Math.round(lowerBound), Math.round(curUb));
       onProgress({
         phase: 'bnb_searching',
         evaluatedCount,
         prunedByBoundCount,
         lowerBound: Math.round(lowerBound),
         upperBound: Math.round(curUb),
-        optimalityGapPct: Math.round(curGap * 100) / 100,
+        optimalityGapPct: curGap,
         elapsedMs: Math.round(performance.now() - t0),
       });
     }
   }
 
-  // Final mathematically rigorous Upper Bound & Optimality Gap calculation:
-  //   gap = (UB_global - LB) / UB_global * 100%
-  const globalUpperBound = heap.size > 0 ? Math.max(lowerBound, heap.peek().ub) : lowerBound;
-  const optimalityGapPct = globalUpperBound > 0
-    ? Math.max(0, Math.round(((globalUpperBound - lowerBound) / globalUpperBound) * 10000) / 100)
-    : 0;
-  const isProvablyOptimal = heap.size === 0 && optimalityGapPct === 0;
+  // Final mathematically rigorous Upper Bound, Completion Status & Optimality Gap:
+  const roundedLB = Math.round(lowerBound);
+  const roundedUB = heap.size > 0 ? Math.max(roundedLB, Math.ceil(heap.peek().ub)) : roundedLB;
+  const searchCompleted = heap.size === 0 && terminationReason === TERMINATION_REASONS.PROVEN_OPTIMAL;
+  const optimalityGapPct = searchCompleted ? 0 : computeOptimalityGapPct(roundedLB, roundedUB);
+  const isProvablyOptimal = searchCompleted && roundedLB === roundedUB && optimalityGapPct === 0;
+  const cancelled = !searchCompleted;
 
-  const strategy = isProvablyOptimal
-    ? 'PARETO_BNB_EXACT'
-    : 'PARETO_BNB_BOUNDED';
+  const strategy = isProvablyOptimal ? 'PARETO_BNB_EXACT' : 'PARETO_BNB_BOUNDED';
 
   const proofLabelDe = isProvablyOptimal
-    ? 'Rechnerisch optimal (Pareto + Branch-and-Bound, Lücke 0,00 %)'
-    : `Näherung mit bewiesener Schranke (Pareto + 2-Slot + B&B, Lücke ≤ ${optimalityGapPct.toFixed(2)} %)`;
+    ? 'Mathematisch optimal innerhalb des dokumentierten Suchraums (Pareto + B&B, Lücke 0,00 %)'
+    : `Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen (${terminationReason}, Lücke ≤ ${optimalityGapPct !== null ? optimalityGapPct.toFixed(2) : '?'} %)`;
 
   const top3 = [...bestPool.values()]
     .sort(compareCandidatesDeterministic)
@@ -983,6 +1292,8 @@ export function optimizeBuilds(catalog, options) {
   const elapsedMs = Math.round(performance.now() - t0);
   const searchMeta = {
     strategy,
+    searchCompleted,
+    terminationReason,
     isProvablyOptimal,
     proofLabelDe,
     rawSpace,
@@ -991,8 +1302,8 @@ export function optimizeBuilds(catalog, options) {
     evaluatedCount,
     prunedByBoundCount,
     bnbNodesExpanded,
-    lowerBound: Math.round(lowerBound),
-    upperBound: Math.round(globalUpperBound),
+    lowerBound: roundedLB,
+    upperBound: roundedUB,
     optimalityGapPct,
     cancelled,
     elapsedMs,

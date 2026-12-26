@@ -1,15 +1,30 @@
 #!/usr/bin/env node
 /**
- * Re-computes and audits data/meta-builds.json using the v3 audited damage engine
- * and exact Pareto dominance + global driftsmelt optimizer across ALL 14 weapon classes
- * and ALL 9 optimization modes (A–I).
+ * Phase 4 Verified Build Generator & Auditor
+ *
+ * Re-computes and audits all 124 builds in data/meta-builds.json across ALL 14 weapon classes
+ * and ALL 9 optimization modes (A–I) using:
+ *  - Audited MHN damage engine (v4.1.0)
+ *  - Exact Pareto Dominance + Zero-Loophole Bucket-Capped Best-First Branch-and-Bound
+ *  - Adaptive search budgets (generous budget on small Beginner spaces to prove 0.00% optimality;
+ *    honest bounded search with TEILWEISE_GEPRUEFT on large spaces when time/node limit is reached)
+ *  - Single-source-of-truth `assessBuildVerification()` (ZERO automatic S+ META / S META promotion!)
  */
 
 import fs from 'node:fs';
 import { ELEMENT_TYPES, STATUS_TYPES } from '../js/engine.js';
 import { optimizeBuilds, recommendWeaponsForTarget, OPTIMIZATION_MODES } from '../js/optimizer.js';
+import { assessBuildVerification, ENGINE_VERSION, OPTIMIZER_VERSION } from '../js/verification.js';
 
 const catalog = JSON.parse(fs.readFileSync('data/mhn-catalog.json', 'utf8'));
+const previousBuilds = fs.existsSync('data/meta-builds.json')
+  ? JSON.parse(fs.readFileSync('data/meta-builds.json', 'utf8'))
+  : [];
+
+const previousTagCounts = {};
+for (const b of previousBuilds) {
+  previousTagCounts[b.tagDe] = (previousTagCounts[b.tagDe] || 0) + 1;
+}
 
 const ELEMENT_DE = {
   FIRE: 'Feuer', WATER: 'Wasser', THUNDER: 'Donner', ICE: 'Eis', DRAGON: 'Drache',
@@ -135,42 +150,60 @@ function buildBlueprintList() {
   return specs;
 }
 
+/**
+ * Adaptive B&B search budget:
+ *  - BEGINNER (smaller Grade-6 Pareto space, ~500k–1.8M): generous budget to genuinely close to 0.00%
+ *  - RAW_META / FARM (medium space, ~9M–30M, no auto-drift): solid B&B budget
+ *  - Full Endgame/Element/Max/Comfort/Status spaces: bounded B&B with honest TEILWEISE_GEPRUEFT reporting
+ */
+function getAdaptiveBudget(spec) {
+  if (spec.mode === 'BEGINNER') {
+    return { maxBnbNodes: 90_000, maxBnbMs: 6500 };
+  }
+  if (spec.mode === 'RAW_META' || spec.mode === 'FARM') {
+    return { maxBnbNodes: 14_000, maxBnbMs: 1100 };
+  }
+  return { maxBnbNodes: 8_000, maxBnbMs: 750 };
+}
+
 const specs = buildBlueprintList();
 const builds = [];
 const nowIso = new Date().toISOString().slice(0, 10);
 const t0 = performance.now();
-let exactCount = 0;
 
-for (const spec of specs) {
+for (let i = 0; i < specs.length; i++) {
+  const spec = specs[i];
+  const budget = getAdaptiveBudget(spec);
+
   const results = optimizeBuilds(catalog, {
     weaponId: spec.weaponId,
     mode: spec.mode,
     weaponGrade: spec.weaponGrade,
     armorGrade: spec.armorGrade,
     autoDriftsmelt: spec.autoDriftsmelt,
-    maxBnbNodes: 1500,
-    maxBnbMs: 250,
+    maxBnbNodes: budget.maxBnbNodes,
+    maxBnbMs: budget.maxBnbMs,
   });
 
   const best = results[0];
   const ev = best.evaluation;
   const sm = best.searchMeta;
-  if (sm.isProvablyOptimal) exactCount++;
   const w = catalog.weapons[spec.weaponId];
   const modeMeta = OPTIMIZATION_MODES[spec.mode];
 
-  let tagDe = 'S META';
-  if (spec.mode === 'BEGINNER') tagDe = 'BEGINNER';
-  else if (spec.mode === 'FARM') tagDe = 'FARM META';
-  else if (spec.mode === 'COMFORT') tagDe = 'COMFORT';
-  else if (spec.mode === 'MAX_DPS') tagDe = 'MAX DPS';
-  else if (ev.inactiveSecrets.length === 0 && ev.blockedSkills.length === 0 && ev.realDps.warnings.length === 0) {
-    tagDe = 'S+ META';
-  }
-
-  const verificationStatus = sm.isProvablyOptimal
-    ? 'RECHNERISCH_OPTIMAL'
-    : 'RECHNERISCH_GEPRUEFT';
+  // Single-source-of-truth Phase-4 verification & honest rating (ZERO automatic S+ META!)
+  const verification = assessBuildVerification({
+    catalog,
+    weaponId: w.id,
+    armorIds: best.armorIds,
+    driftsmelts: best.driftsmelts,
+    mode: spec.mode,
+    evaluation: ev,
+    searchMeta: sm,
+    externalValidations: [], // No per-build external validation claimed without concrete comparison record!
+    communityReferences: [], // No community build confirmation claimed without concrete build reference!
+    verificationDate: nowIso,
+  });
 
   const topSkillsDe = ev.skills.slice(0, 3).map((s) => `${catalog.skills[s.id]?.nameDe || s.id} St. ${s.level}`).join(' · ');
   const topSkillsEn = ev.skills.slice(0, 3).map((s) => `${catalog.skills[s.id]?.nameEn || s.id} Lv.${s.level}`).join(' · ');
@@ -179,7 +212,8 @@ for (const spec of specs) {
     id: spec.id,
     titleDe: spec.titleDe,
     titleEn: spec.titleEn,
-    tagDe,
+    tagDe: verification.tagDe,
+    tagEn: verification.tagEn,
     categoryMode: spec.mode,
     playstyle: spec.mode === 'FARM' ? 'FARM' : spec.mode === 'COMFORT' ? 'COMFORT' : spec.mode === 'BEGINNER' ? 'BEGINNER' : ELEMENT_TYPES.includes(w.element) ? 'ELEMENT' : STATUS_TYPES.includes(w.element) ? 'STATUS' : 'RAW',
     focusDe: `${modeMeta.nameDe} · ${topSkillsDe}`,
@@ -192,19 +226,51 @@ for (const spec of specs) {
     armor: best.armorIds,
     driftsmelts: best.driftsmelts,
     computedSkills: ev.skills.map((s) => ({ id: s.id, level: s.level, rawLevel: s.rawLevel })),
-    verificationStatus,
-    verifiedAt: nowIso,
+
+    // === ALL 22 REQUIRED PHASE-4 VERIFICATION & DIAGNOSTIC FIELDS ===
+    verificationStatus: verification.verificationStatus,
+    verificationDate: verification.verificationDate,
+    validationFlags: verification.validationFlags,
+    catalogVersion: verification.catalogVersion,
+    engineVersion: verification.engineVersion,
+    optimizerVersion: verification.optimizerVersion,
+    searchStrategy: verification.searchStrategy,
+    searchCompleted: verification.searchCompleted,
+    isProvablyOptimal: verification.isProvablyOptimal,
+    optimalityGapPct: verification.optimalityGapPct,
+    lowerBound: verification.lowerBound,
+    upperBound: verification.upperBound,
+    rawSpace: verification.rawSpace,
+    paretoSpace: verification.paretoSpace,
+    evaluatedCount: verification.evaluatedCount,
+    prunedByBoundCount: verification.prunedByBoundCount,
+    searchDurationMs: verification.searchDurationMs,
+    terminationReason: verification.terminationReason,
+    validationSources: verification.validationSources,
+    validationNotes: verification.validationNotes,
+    warnings: verification.warnings,
+    buildQuality: verification.buildQuality,
+    metaEvidence: verification.metaEvidence,
+    certaintyStatementDe: verification.certaintyStatementDe,
+    certaintyStatementEn: verification.certaintyStatementEn,
+
+    // Backwards-compatible convenience blocks for UI rendering
+    verifiedAt: verification.verificationDate,
     searchMeta: {
-      strategy: sm.strategy,
-      isProvablyOptimal: sm.isProvablyOptimal,
+      strategy: verification.searchStrategy,
+      searchCompleted: verification.searchCompleted,
+      terminationReason: verification.terminationReason,
+      isProvablyOptimal: verification.isProvablyOptimal,
       proofLabelDe: sm.proofLabelDe,
-      rawSpace: sm.rawSpace,
-      paretoSpace: sm.paretoSpace,
-      evaluatedCount: sm.evaluatedCount,
-      prunedByBoundCount: sm.prunedByBoundCount,
-      lowerBound: sm.lowerBound,
-      upperBound: sm.upperBound,
-      optimalityGapPct: sm.optimalityGapPct,
+      rawSpace: verification.rawSpace,
+      paretoSpace: verification.paretoSpace,
+      evaluatedCount: verification.evaluatedCount,
+      prunedByBoundCount: verification.prunedByBoundCount,
+      bnbNodesExpanded: sm.bnbNodesExpanded,
+      lowerBound: verification.lowerBound,
+      upperBound: verification.upperBound,
+      optimalityGapPct: verification.optimalityGapPct,
+      elapsedMs: verification.searchDurationMs,
     },
     metrics: {
       realDps: ev.realDps.totalDamage,
@@ -218,7 +284,7 @@ for (const spec of specs) {
       partbreakMultiplier: ev.partbreakMultiplier,
       inactiveSecretsCount: ev.inactiveSecrets.length,
       blockedSkillsCount: ev.blockedSkills.length,
-      warningsCount: ev.realDps.warnings.length,
+      warningsCount: verification.warnings.length,
     },
     alternatives: results.slice(1).map((alt) => ({
       rank: alt.rank,
@@ -230,13 +296,91 @@ for (const spec of specs) {
     })),
     sources: spec.sources,
   });
+
+  if ((i + 1) % 20 === 0 || i === specs.length - 1) {
+    const optSoFar = builds.filter((b) => b.isProvablyOptimal).length;
+    console.log(`Progress: ${i + 1}/${specs.length} builds evaluated (provably optimal so far: ${optSoFar})`);
+  }
 }
 
 fs.writeFileSync('data/meta-builds.json', JSON.stringify(builds, null, 2), 'utf8');
-const elapsed = Math.round(performance.now() - t0);
-const blockedTotal = builds.reduce((a, b) => a + b.metrics.blockedSkillsCount, 0);
-const inactiveTotal = builds.reduce((a, b) => a + b.metrics.inactiveSecretsCount, 0);
-console.log(`Re-verified ${builds.length} builds in ${elapsed} ms (${Math.round(elapsed / builds.length)} ms/build)!`);
-console.log(`Provably exact Pareto exhaustive builds: ${exactCount}/${builds.length}`);
-console.log(`Total blocked-skill conflicts across all builds: ${blockedTotal}`);
-console.log(`Total inactive secrets across all builds: ${inactiveTotal}`);
+
+// Compute comprehensive Phase-4 audit statistics
+const statusCounts = {};
+const tagCounts = {};
+const terminationCounts = {};
+const byMode = {};
+const gaps = [];
+
+for (const b of builds) {
+  statusCounts[b.verificationStatus] = (statusCounts[b.verificationStatus] || 0) + 1;
+  tagCounts[b.tagDe] = (tagCounts[b.tagDe] || 0) + 1;
+  terminationCounts[b.terminationReason] = (terminationCounts[b.terminationReason] || 0) + 1;
+  if (typeof b.optimalityGapPct === 'number') gaps.push(b.optimalityGapPct);
+
+  if (!byMode[b.categoryMode]) {
+    byMode[b.categoryMode] = { count: 0, optimal: 0, partial: 0, gaps: [] };
+  }
+  byMode[b.categoryMode].count++;
+  if (b.isProvablyOptimal) byMode[b.categoryMode].optimal++;
+  else byMode[b.categoryMode].partial++;
+  if (typeof b.optimalityGapPct === 'number') byMode[b.categoryMode].gaps.push(b.optimalityGapPct);
+}
+
+gaps.sort((a, b) => a - b);
+const avgGap = gaps.length ? Math.round((gaps.reduce((a, b) => a + b, 0) / gaps.length) * 100) / 100 : null;
+const medianGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : null;
+const minGap = gaps.length ? gaps[0] : null;
+const maxGap = gaps.length ? gaps[gaps.length - 1] : null;
+
+const byModeSummary = {};
+for (const [m, info] of Object.entries(byMode)) {
+  info.gaps.sort((a, b) => a - b);
+  byModeSummary[m] = {
+    count: info.count,
+    optimal: info.optimal,
+    partial: info.partial,
+    minGapPct: info.gaps[0],
+    avgGapPct: Math.round((info.gaps.reduce((a, b) => a + b, 0) / info.gaps.length) * 100) / 100,
+    maxGapPct: info.gaps[info.gaps.length - 1],
+  };
+}
+
+const totalElapsedMs = Math.round(performance.now() - t0);
+const auditReport = {
+  generatedAt: new Date().toISOString(),
+  catalogVersion: catalog.meta?.updatedAt || null,
+  engineVersion: ENGINE_VERSION,
+  optimizerVersion: OPTIMIZER_VERSION,
+  totalBuildsOriginallyAudited: previousBuilds.length,
+  totalBuildsRecalculated: builds.length,
+  previousTagCounts,
+  newTagCounts: tagCounts,
+  correctedSPlusMetaCount: (previousTagCounts['S+ META'] || 0) - (tagCounts['S+ META'] || 0),
+  correctedSMetaCount: (previousTagCounts['S META'] || 0) - (tagCounts['S META'] || 0),
+  statusCounts,
+  terminationCounts,
+  provablyOptimalCount: builds.filter((b) => b.isProvablyOptimal).length,
+  abortedSearchCount: builds.filter((b) => !b.searchCompleted).length,
+  externallyValidatedCount: builds.filter((b) => b.validationFlags.externallyValidated).length,
+  communityConfirmedCount: builds.filter((b) => b.validationFlags.communityConfirmed).length,
+  outdatedOrUncheckedCount: builds.filter((b) => b.verificationStatus === 'VERALTET' || b.verificationStatus === 'NICHT_GEPRUEFT').length,
+  optimalityGapStats: {
+    minPct: minGap,
+    medianPct: medianGap,
+    avgPct: avgGap,
+    maxPct: maxGap,
+  },
+  byMode: byModeSummary,
+  totalDurationMs: totalElapsedMs,
+};
+
+fs.writeFileSync('data/phase4-audit-report.json', JSON.stringify(auditReport, null, 2), 'utf8');
+
+console.log('\n=== PHASE 4 BUILD RE-VERIFICATION SUMMARY ===');
+console.log(`Total builds: ${builds.length} in ${(totalElapsedMs / 1000).toFixed(1)}s`);
+console.log('Status counts:', statusCounts);
+console.log('Termination counts:', terminationCounts);
+console.log('Optimality gaps (%):', auditReport.optimalityGapStats);
+console.log('Corrected S+ META tags:', auditReport.correctedSPlusMetaCount, '| Corrected S META tags:', auditReport.correctedSMetaCount);
+console.log('By mode:', JSON.stringify(byModeSummary, null, 2));
