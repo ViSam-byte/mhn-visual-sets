@@ -1,0 +1,24 @@
+{
+  "name": "MHN Visual Sets – Monster Hunter Now Ausrüstungs-Guide",
+  "short_name": "MHN Sets",
+  "description": "Visuelle Übersicht der besten Monster Hunter Now Waffen- & Rüstungs-Kombis mit aktuellen offiziellen Bildern und Namen.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "lang": "de",
+  "icons": [
+    {
+      "src": "./icons/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

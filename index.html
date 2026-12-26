@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>MHN Visual Sets – Monster Hunter Now Ausrüstungs-Kombis</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.svg" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="./icons/icon-192.svg" alt="MHN Visual Sets" class="brand-icon" />
+        <div class="brand-text">
+          <h1>MHN Visual Sets</h1>
+          <span class="brand-sub" id="dataStamp">Offizielle Bilder &amp; Namen · Lädt…</span>
+        </div>
+      </div>
+
+      <div class="controls-bar">
+        <div class="segmented" role="group" aria-label="Rüstungs-Look">
+          <button type="button" class="seg-btn active" data-body="m" title="Rüstungs-Typ A (Männlich)">Typ A</button>
+          <button type="button" class="seg-btn" data-body="f" title="Rüstungs-Typ B (Weiblich)">Typ B</button>
+        </div>
+
+        <div class="segmented" role="group" aria-label="Sprache der Namen">
+          <button type="button" class="seg-btn active" data-lang="de">DE</button>
+          <button type="button" class="seg-btn" data-lang="both">DE+EN</button>
+          <button type="button" class="seg-btn" data-lang="en">EN</button>
+        </div>
+
+        <button type="button" class="fav-toggle" id="favToggleBtn" aria-pressed="false" title="Nur gemerkte Sets zeigen">
+          <span class="star">★</span>
+          <span id="favCount">0</span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="main-tabs" aria-label="Hauptbereiche">
+      <button type="button" class="tab-btn active" data-tab="builds">
+        <span class="tab-icon">⚔️</span>
+        <span>Top-Kombis</span>
+        <span class="tab-pill" id="tabBuildsCount">49</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="catalog">
+        <span class="tab-icon">🛡️</span>
+        <span>Alle Teile</span>
+        <span class="tab-pill" id="tabCatalogCount">1.150</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="sources">
+        <span class="tab-icon">✓</span>
+        <span>Quellen</span>
+      </button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- ================= TAB 1: TOP META BUILDS ================= -->
+    <section id="view-builds" class="view active">
+      <div class="filter-panel">
+        <div class="search-row">
+          <div class="search-box">
+            <span class="search-icon">🔍</span>
+            <input
+              type="search"
+              id="buildSearch"
+              placeholder="Monster, Waffe, Rüstung oder Fähigkeit suchen… (z. B. Silberner Rathalos, Amatsu, Fokus)"
+              autocomplete="off"
+            />
+            <button type="button" id="clearBuildSearch" class="clear-btn hidden" aria-label="Suche leeren">✕</button>
+          </div>
+          <div class="result-meta" id="buildsResultMeta"></div>
+        </div>
+
+        <div class="chip-strip-label">Waffenart</div>
+        <div class="chip-strip" id="weaponCategoryStrip" role="tablist"></div>
+
+        <div class="chip-strip-label">Element &amp; Fokus</div>
+        <div class="chip-strip" id="elementFilterStrip" role="tablist"></div>
+      </div>
+
+      <div id="buildsGrid" class="builds-list" aria-live="polite">
+        <div class="loading-state">Lade offizielle Monster Hunter Now Ausrüstungsdaten…</div>
+      </div>
+    </section>
+
+    <!-- ================= TAB 2: FULL VISUAL FINDER ================= -->
+    <section id="view-catalog" class="view">
+      <div class="filter-panel">
+        <div class="catalog-top-row">
+          <div class="segmented segmented-lg" role="group" aria-label="Katalog-Typ">
+            <button type="button" class="seg-btn active" data-cat-type="weapons">Waffen (<span id="countWeapons">775</span>)</button>
+            <button type="button" class="seg-btn" data-cat-type="armors">Rüstungen (<span id="countArmors">375</span>)</button>
+          </div>
+          <div class="search-box">
+            <span class="search-icon">🔍</span>
+            <input
+              type="search"
+              id="catalogSearch"
+              placeholder="Teil oder Monster suchen (DE / EN)…"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <div class="catalog-subfilters">
+          <select id="catalogSubFilter" aria-label="Unterkategorie filtern"></select>
+          <select id="catalogMonsterFilter" aria-label="Nach Monster filtern"></select>
+          <select id="catalogElementFilter" aria-label="Nach Element filtern"></select>
+          <span class="result-meta" id="catalogResultMeta"></span>
+        </div>
+      </div>
+
+      <div id="catalogGrid" class="catalog-grid"></div>
+      <div class="load-more-wrap">
+        <button type="button" id="loadMoreCatalog" class="btn-secondary hidden">Weitere Teile anzeigen</button>
+      </div>
+    </section>
+
+    <!-- ================= TAB 3: TRUSTED SOURCES ================= -->
+    <section id="view-sources" class="view">
+      <div class="sources-card">
+        <h2>Vertrauenswürdige Quellen &amp; Abgleich</h2>
+        <p class="muted">
+          Alle gezeigten Waffen- und Rüstungsbilder sowie die offiziellen deutschen und englischen
+          Gegenstandsnamen stammen direkt aus der offiziellen Datenbank von Monster Hunter Now.
+          Die Meta-Kombinationen sind gegen die führenden Community-Optimizer abgeglichen.
+        </p>
+
+        <div class="source-grid" id="sourcesGrid"></div>
+
+        <div class="info-box">
+          <h3>Kostenlos aktuell halten (0 €)</h3>
+          <p>
+            Wenn eine neue Saison oder neue Monster erscheinen, kannst du den gesamten Katalog jederzeit kostenlos
+            mit einem einzigen Befehl frisch von <code>monsterhunternow.com</code> aktualisieren:
+          </p>
+          <pre><code>python3 scripts/sync_official_data.py --fetch</code></pre>
+        </div>
+
+        <div class="info-box">
+          <h3>Als App auf dem Handy nutzen (0 €)</h3>
+          <p>
+            Diese App ist eine <strong>Progressive Web App (PWA)</strong>. Im Browser auf deinem Smartphone
+            (Safari „Teilen → Zum Home-Bildschirm“ oder Chrome „App installieren“) erscheint sie wie eine echte App
+            ohne App-Store-Kosten.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ================= VISUAL ZOOM INSPECTOR MODAL ================= -->
+  <div id="itemModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-backdrop" data-close-modal="true"></div>
+    <div class="modal-sheet">
+      <button type="button" class="modal-close" data-close-modal="true" aria-label="Schließen">✕</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1a2436"/>
+      <stop offset="100%" stop-color="#0b0f17"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7d67e"/>
+      <stop offset="50%" stop-color="#d4a243"/>
+      <stop offset="100%" stop-color="#9e6d1c"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="40" fill="url(#bg)"/>
+  <rect x="10" y="10" width="172" height="172" rx="32" fill="none" stroke="url(#gold)" stroke-width="4" opacity="0.65"/>
+  <!-- Shield emblem -->
+  <path d="M96 32 L148 52 V98 C148 130 124 152 96 164 C68 152 44 130 44 98 V52 Z" fill="#131c2b" stroke="url(#gold)" stroke-width="6"/>
+  <!-- Crossed blades -->
+  <path d="M68 68 L124 124 M124 68 L68 124" stroke="url(#gold)" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="96" cy="96" r="14" fill="#0b0f17" stroke="url(#gold)" stroke-width="5"/>
+  <circle cx="96" cy="96" r="5" fill="#f7d67e"/>
+</svg>
