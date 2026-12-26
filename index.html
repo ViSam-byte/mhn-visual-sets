@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0f17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>MHN Visual Sets – Monster Hunter Now Ausrüstungs-Kombis</title>
+  <title>MHN Visual Sets – Monster Hunter Now Visual &amp; Build Optimizer</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
   <link rel="apple-touch-icon" href="./icons/icon-192.svg" />
@@ -19,7 +19,7 @@
         <img src="./icons/icon-192.svg" alt="MHN Visual Sets" class="brand-icon" />
         <div class="brand-text">
           <h1>MHN Visual Sets</h1>
-          <span class="brand-sub" id="dataStamp">Offizielle Bilder &amp; Namen · Lädt…</span>
+          <span class="brand-sub" id="dataStamp">Offizielle Daten &amp; Optimizer · Lädt…</span>
         </div>
       </div>
 
@@ -45,8 +45,13 @@
     <nav class="main-tabs" aria-label="Hauptbereiche">
       <button type="button" class="tab-btn active" data-tab="builds">
         <span class="tab-icon">⚔️</span>
-        <span>Top-Kombis</span>
-        <span class="tab-pill" id="tabBuildsCount">49</span>
+        <span>Meta-Sets</span>
+        <span class="tab-pill" id="tabBuildsCount">124</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="optimizer">
+        <span class="tab-icon">🧮</span>
+        <span>Build-Optimizer</span>
+        <span class="tab-pill pill-accent">PRO</span>
       </button>
       <button type="button" class="tab-btn" data-tab="catalog">
         <span class="tab-icon">🛡️</span>
@@ -55,13 +60,13 @@
       </button>
       <button type="button" class="tab-btn" data-tab="sources">
         <span class="tab-icon">✓</span>
-        <span>Quellen</span>
+        <span>Quellen &amp; Log</span>
       </button>
     </nav>
   </header>
 
   <main class="container">
-    <!-- ================= TAB 1: TOP META BUILDS ================= -->
+    <!-- ================= TAB 1: VERIFIED META BUILDS ================= -->
     <section id="view-builds" class="view active">
       <div class="filter-panel">
         <div class="search-row">
@@ -70,27 +75,155 @@
             <input
               type="search"
               id="buildSearch"
-              placeholder="Monster, Waffe, Rüstung oder Fähigkeit suchen… (z. B. Silberner Rathalos, Amatsu, Fokus)"
+              placeholder="Monster, Waffe, Rüstung oder Fähigkeit suchen… (z. B. Amatsu, Velkhana, Fokus, Teilezerstörer)"
               autocomplete="off"
             />
             <button type="button" id="clearBuildSearch" class="clear-btn hidden" aria-label="Suche leeren">✕</button>
           </div>
+          <select id="buildSortSelect" class="sort-select" aria-label="Sortierung">
+            <option value="default">Sortierung: Empfohlen</option>
+            <option value="realDps">Höchster Real-World DPS</option>
+            <option value="maxDps">Höchster Max DPS</option>
+            <option value="comfort">Höchster Komfort</option>
+            <option value="farm">Bester Teilezerstörer / Farm</option>
+          </select>
           <div class="result-meta" id="buildsResultMeta"></div>
         </div>
 
-        <div class="chip-strip-label">Waffenart</div>
+        <div class="chip-strip-label">Waffenklasse (alle 14)</div>
         <div class="chip-strip" id="weaponCategoryStrip" role="tablist"></div>
 
-        <div class="chip-strip-label">Element &amp; Fokus</div>
+        <div class="chip-strip-label">Optimierungs-Kategorie (A–I)</div>
+        <div class="chip-strip" id="modeFilterStrip" role="tablist"></div>
+
+        <div class="chip-strip-label">Element / Status</div>
         <div class="chip-strip" id="elementFilterStrip" role="tablist"></div>
       </div>
 
       <div id="buildsGrid" class="builds-list" aria-live="polite">
-        <div class="loading-state">Lade offizielle Monster Hunter Now Ausrüstungsdaten…</div>
+        <div class="loading-state">Lade geprüfte Monster Hunter Now Sets &amp; Schadensdaten…</div>
       </div>
     </section>
 
-    <!-- ================= TAB 2: FULL VISUAL FINDER ================= -->
+    <!-- ================= TAB 2: INTERACTIVE BUILD OPTIMIZER ================= -->
+    <section id="view-optimizer" class="view">
+      <div class="optimizer-shell">
+        <div class="optimizer-panel">
+          <div class="opt-header-row">
+            <div>
+              <h2>Professioneller Build-Optimizer</h2>
+              <p class="muted-sm">Analysiert alle 375 offiziellen Rüstungsteile nach realen MHN-Mechaniken für deine gewählte Waffe &amp; dein Zielmonster.</p>
+            </div>
+            <button type="button" id="runOptimizerBtn" class="btn-primary">⚡ Top 3 Builds berechnen</button>
+          </div>
+
+          <div class="opt-grid">
+            <div class="opt-field">
+              <label for="optCategory">1. Waffenklasse</label>
+              <select id="optCategory"></select>
+            </div>
+
+            <div class="opt-field">
+              <label for="optMonster">2. Zielmonster (optional – prüft Schwächen)</label>
+              <select id="optMonster"></select>
+              <div id="optMonsterInfo" class="field-hint"></div>
+            </div>
+
+            <div class="opt-field opt-field-wide">
+              <label for="optWeapon">3. Konkrete Waffe (alle 775 verfügbar)</label>
+              <select id="optWeapon"></select>
+              <div id="optWeaponInfo" class="field-hint"></div>
+            </div>
+
+            <div class="opt-field">
+              <label for="optMode">4. Optimierungsrichtung (A–I)</label>
+              <select id="optMode"></select>
+              <div id="optModeHint" class="field-hint"></div>
+            </div>
+
+            <div class="opt-field">
+              <label for="optWeaponGrade">5. Waffen-Grad</label>
+              <select id="optWeaponGrade">
+                <option value="10" selected>Grad 10.5 (Max Endgame)</option>
+                <option value="8">Grad 8.5 (Mid/Endgame)</option>
+                <option value="6">Grad 6.5 (Einstieg/Mid)</option>
+                <option value="5">Grad 5.5 (Beginner)</option>
+              </select>
+            </div>
+
+            <div class="opt-field">
+              <label for="optArmorGrade">6. Rüstungs-Grad</label>
+              <select id="optArmorGrade">
+                <option value="8" selected>Grad 8+ (Alle Skills &amp; Slots)</option>
+                <option value="10">Grad 10 (Max Verteidigung)</option>
+                <option value="6">Grad 6 (Standard-Skills)</option>
+                <option value="5">Grad 5 (Beginner)</option>
+              </select>
+            </div>
+
+            <div class="opt-field">
+              <label for="optDriftMode">7. Driftsmelting</label>
+              <select id="optDriftMode">
+                <option value="auto">Auto-Optimum (beste Driftstones)</option>
+                <option value="none" selected>Ohne Driftsmelting (reine Rüstung)</option>
+                <option value="custom">Manuell wählen…</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Optional Custom Driftsmelts -->
+          <div id="optCustomDriftsWrap" class="opt-subbox hidden">
+            <div class="opt-subbox-title">Manuelle Driftsmelt-Fähigkeiten (bis zu 5 Slots, abhängig von der Rüstung)</div>
+            <div class="drift-select-row" id="optCustomDriftsRow"></div>
+          </div>
+
+          <!-- Comfort / Required Skills Checkboxes -->
+          <div class="opt-subbox">
+            <div class="opt-subbox-title">Gewünschte Pflicht- / Komfortfähigkeiten</div>
+            <div class="comfort-checks" id="optComfortChecks">
+              <label class="check-pill"><input type="checkbox" value="LOCK_ON:1" /> Fixieren (Lock-On)</label>
+              <label class="check-pill"><input type="checkbox" value="FOCUS:3" /> Fokus St. 3</label>
+              <label class="check-pill"><input type="checkbox" value="RECOIL_DOWN:3" /> Rückstoßdämpfer St. 3</label>
+              <label class="check-pill"><input type="checkbox" value="RELOAD_SPEED:3" /> Nachladetempo St. 3</label>
+              <label class="check-pill"><input type="checkbox" value="DIVINE_BLESSING:3" /> Göttlicher Segen St. 3</label>
+              <label class="check-pill"><input type="checkbox" value="EARPLUGS:3" /> Ohrstöpsel St. 3</label>
+              <label class="check-pill"><input type="checkbox" value="EVADE_EXTENDER:2" /> Ausweichdistanz St. 2</label>
+              <label class="check-pill"><input type="checkbox" value="GUTS:1" /> Stehvermögen St. 1</label>
+              <label class="check-pill"><input type="checkbox" value="PARTBREAKER:3" /> Teilezerstörer St. 3+</label>
+            </div>
+          </div>
+
+          <!-- Optional Style Customization & Inventory Filter (collapsible) -->
+          <details class="opt-advanced">
+            <summary>Erweitert: Waffenstil-Anpassung &amp; Eigener Ausrüstungsbestand</summary>
+            <div class="opt-adv-body">
+              <div class="opt-adv-group">
+                <div class="opt-subbox-title">Waffenstil-Anpassung (nur für anpassbare Waffen, Standard = 0)</div>
+                <p class="field-hint">Hinweis: Exakte Stufenwerte der Style-Customization sind nicht im offiziellen Web-JSON hinterlegt und können hier transparent eingetragen werden.</p>
+                <div class="style-inputs">
+                  <label>Angriff + <input type="number" id="optStyleAtk" value="0" min="0" max="600" step="10" /></label>
+                  <label>Element + <input type="number" id="optStyleEle" value="0" min="0" max="600" step="10" /></label>
+                  <label>Affinität + % <input type="number" id="optStyleAff" value="0" min="0" max="30" step="5" /></label>
+                </div>
+              </div>
+
+              <div class="opt-adv-group">
+                <div class="opt-subbox-title">Eigener Rüstungsbestand (optional einschränken)</div>
+                <label class="check-pill">
+                  <input type="checkbox" id="optUseOwnedOnly" />
+                  Nur meine markierten Rüstungsteile verwenden (<span id="ownedCountLabel">0</span> markiert)
+                </label>
+                <p class="field-hint">Tipp: Im Tab „Alle Teile“ kannst du bei jedem Rüstungsteil im Zoom-Fenster „In meinem Bestand“ markieren.</p>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div id="optimizerResults" class="builds-list" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ================= TAB 3: FULL VISUAL CATALOG ================= -->
     <section id="view-catalog" class="view">
       <div class="filter-panel">
         <div class="catalog-top-row">
@@ -103,7 +236,7 @@
             <input
               type="search"
               id="catalogSearch"
-              placeholder="Teil oder Monster suchen (DE / EN)…"
+              placeholder="Teil, Monster oder Fähigkeit suchen (DE / EN)…"
               autocomplete="off"
             />
           </div>
@@ -123,47 +256,63 @@
       </div>
     </section>
 
-    <!-- ================= TAB 3: TRUSTED SOURCES ================= -->
+    <!-- ================= TAB 4: SOURCES, METHODOLOGY & SYNC LOG ================= -->
     <section id="view-sources" class="view">
       <div class="sources-card">
-        <h2>Vertrauenswürdige Quellen &amp; Abgleich</h2>
+        <h2>Vertrauenswürdige Quellen, Methodik &amp; Aktualisierung</h2>
         <p class="muted">
-          Alle gezeigten Waffen- und Rüstungsbilder sowie die offiziellen deutschen und englischen
-          Gegenstandsnamen stammen direkt aus der offiziellen Datenbank von Monster Hunter Now.
-          Die Meta-Kombinationen sind gegen die führenden Community-Optimizer abgeglichen.
+          MHN Visual Sets kombiniert die vollständige offizielle Monster-Hunter-Now-Datenbank mit einer
+          nachvollziehbaren, quellenbasierten Schadensberechnung. Ungeprüfte Builds werden niemals als Meta markiert.
         </p>
 
         <div class="source-grid" id="sourcesGrid"></div>
 
         <div class="info-box">
-          <h3>Kostenlos aktuell halten (0 €)</h3>
-          <p>
-            Wenn eine neue Saison oder neue Monster erscheinen, kannst du den gesamten Katalog jederzeit kostenlos
-            mit einem einzigen Befehl frisch von <code>monsterhunternow.com</code> aktualisieren:
-          </p>
-          <pre><code>python3 scripts/sync_official_data.py --fetch</code></pre>
+          <h3>Transparente Berechnungs- &amp; Bewertungsmethodik</h3>
+          <ul class="method-list">
+            <li><strong>Max DPS (Theoretisch):</strong> Alle bedingten Fähigkeiten (z. B. Heldentat, Wagemut, Verfolgung, Latente Kraft) bei 100 % Aktivierung &amp; optimaler Schwachstelle.</li>
+            <li><strong>Real-World DPS (Praxis):</strong> Realistische Aktivierungsraten (z. B. Salve waffenabhängig, Wagemut 58 %, Verfolgung 55 %, Heldentat 5 %), Nahkampf-Fixieren (Lock-On) für Schwachstellen-Trefferquote sowie echte Bogengewehr-Rückstoß-/Nachlade-Anforderungen aus den offiziellen Munitions-Specs.</li>
+            <li><strong>Erweiterte / Geheime Fähigkeiten:</strong> Werden erst ab Basis-Stufe 5 gewertet (z. B. Fortgeschrittener Feuerangriff erst ab Feuerangriff St. 5). Inaktive Geheimnisse werden sichtbar als Hinweis angezeigt und mit 0 gewertet.</li>
+            <li><strong>Negative Affinität &amp; Kritische Wildheit:</strong> 30 % Chance pro Negativ-Crit auf 1,50× bis 2,50× Schaden statt 0,75× (gemäß MHNowCalc &amp; offiziellen Skill-Parametern).</li>
+          </ul>
+        </div>
+
+        <div class="info-box warning-box">
+          <h3>Dokumentierte Grenzen &amp; fehlende offizielle Daten</h3>
+          <ul class="method-list" id="undocumentedList"></ul>
         </div>
 
         <div class="info-box">
-          <h3>Als App auf dem Handy nutzen (0 €)</h3>
-          <p>
-            Diese App ist eine <strong>Progressive Web App (PWA)</strong>. Im Browser auf deinem Smartphone
-            (Safari „Teilen → Zum Home-Bildschirm“ oder Chrome „App installieren“) erscheint sie wie eine echte App
-            ohne App-Store-Kosten.
-          </p>
+          <h3>Aktualisierungs-Protokoll (Sync-Log)</h3>
+          <div id="syncLogContainer" class="sync-log">Lädt…</div>
+          <pre><code>python3 scripts/sync_official_data.py --fetch && node scripts/generate_verified_builds.mjs</code></pre>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- ================= VISUAL ZOOM INSPECTOR MODAL ================= -->
+  <!-- ================= STICKY COMPARE TRAY ================= -->
+  <div id="compareTray" class="compare-tray hidden" role="region" aria-label="Build-Vergleich">
+    <div class="compare-tray-inner">
+      <div class="compare-tray-items" id="compareTrayItems"></div>
+      <div class="compare-tray-actions">
+        <button type="button" id="openCompareBtn" class="btn-primary btn-sm">⚖️ Vergleichen (<span id="compareCount">0</span>)</button>
+        <button type="button" id="clearCompareBtn" class="btn-ghost btn-sm">Leeren</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL (ITEM ZOOM / DAMAGE ANALYSIS / COMPARE) ================= -->
   <div id="itemModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-backdrop" data-close-modal="true"></div>
-    <div class="modal-sheet">
+    <div class="modal-sheet" id="modalSheet">
       <button type="button" class="modal-close" data-close-modal="true" aria-label="Schließen">✕</button>
       <div id="modalBody"></div>
     </div>
   </div>
+
+  <!-- ================= TOAST NOTIFICATION ================= -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script type="module" src="./js/app.js"></script>
 </body>

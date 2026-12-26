@@ -1,4 +1,14 @@
-const SLOT_ORDER = ['HEAD', 'CHEST', 'ARMS', 'WAIST', 'LEGS'];
+import {
+  SLOT_ORDER,
+  WEAPON_PROFILES,
+  evaluateBuild,
+  getWeaponAtGrade,
+} from './engine.js';
+import {
+  OPTIMIZATION_MODES,
+  optimizeBuilds,
+  recommendWeaponsForTarget,
+} from './optimizer.js';
 
 const SLOT_LABELS = {
   WEAPON: { de: 'Waffe', en: 'Weapon' },
@@ -19,22 +29,46 @@ const ELEMENT_META = {
   BLAST: { de: 'Explosion', en: 'Blast', color: '#fb7185' },
   POISON: { de: 'Gift', en: 'Poison', color: '#a855f7' },
   PARALYSIS: { de: 'Lähmung', en: 'Paralysis', color: '#fde047' },
+  SLEEP: { de: 'Schlaf', en: 'Sleep', color: '#818cf8' },
   NO_ELEMENT: { de: 'Rohschaden', en: 'Raw', color: '#cbd5e1' },
-  FARM: { de: 'Teilezerstörer / Farm', en: 'Partbreaker / Farm', color: '#34d399' },
+};
+
+const VERIFICATION_LABELS = {
+  RECHNERISCH_UND_COMMUNITY: { de: '✓ Rechnerisch & Community geprüft', en: '✓ Math & Community Verified' },
+  RECHNERISCH_GEPRUEFT: { de: '✓ Rechnerisch geprüft', en: '✓ Mathematically Verified' },
+  TEILWEISE_GEPRUEFT: { de: '◐ Teilweise geprüft', en: '◐ Partially Verified' },
+  NICHT_GEPRUEFT: { de: '○ Noch nicht geprüft', en: '○ Unverified' },
+  VERALTET: { de: '⚠ Veraltet', en: '⚠ Outdated' },
 };
 
 const state = {
   catalog: null,
   builds: [],
+  syncLog: [],
   tab: 'builds',
   bodyType: localStorage.getItem('mhn_bodyType') || 'm',
   lang: localStorage.getItem('mhn_lang') || 'de',
   onlyFavs: false,
   favs: new Set(JSON.parse(localStorage.getItem('mhn_favs') || '[]')),
-  // Builds filters
+  ownedArmors: new Set(JSON.parse(localStorage.getItem('mhn_ownedArmors') || '[]')),
+  // Meta-Sets filters
   weaponCategory: 'ALL',
+  modeFilter: 'ALL',
   elementFilter: 'ALL',
   buildQuery: '',
+  buildSort: 'default',
+  // Optimizer state
+  optCategory: 'LONG_SWORD',
+  optMonster: '',
+  optWeapon: '',
+  optMode: 'REAL_DPS',
+  optWeaponGrade: 10,
+  optArmorGrade: 8,
+  optDriftMode: 'none',
+  optCustomDrifts: ['', '', '', '', ''],
+  optLastResults: [],
+  // Compare tray (up to 3 build snapshots)
+  compareList: [],
   // Catalog filters
   catalogType: 'weapons',
   catalogSub: 'ALL',
@@ -42,6 +76,8 @@ const state = {
   catalogElement: 'ALL',
   catalogQuery: '',
   catalogLimit: 60,
+  // Registry of rendered builds by key for modal/compare/share actions
+  buildRegistry: new Map(),
 };
 
 function esc(str) {
@@ -52,20 +88,28 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+function fmtNum(n) {
+  return Number(n || 0).toLocaleString(state.lang === 'en' ? 'en-US' : 'de-DE');
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
 function getDisplayNames(item) {
   if (state.lang === 'en') return { primary: item.nameEn, secondary: '' };
   if (state.lang === 'both') {
-    return {
-      primary: item.nameDe,
-      secondary: item.nameEn !== item.nameDe ? item.nameEn : '',
-    };
+    return { primary: item.nameDe, secondary: item.nameEn !== item.nameDe ? item.nameEn : '' };
   }
   return { primary: item.nameDe, secondary: '' };
 }
 
 function getForgeName(weapon) {
-  if (state.lang === 'en') return weapon.forgeNameEn || '';
-  return weapon.forgeNameDe || '';
+  return state.lang === 'en' ? (weapon.forgeNameEn || '') : (weapon.forgeNameDe || '');
 }
 
 function getSkillName(skillId) {
@@ -77,8 +121,7 @@ function getSkillName(skillId) {
 function getMonsterName(monsterId) {
   if (!monsterId) return '';
   const m = state.catalog?.monsters?.[monsterId];
-  if (!m) return '';
-  return state.lang === 'en' ? m.nameEn : m.nameDe;
+  return m ? (state.lang === 'en' ? m.nameEn : m.nameDe) : '';
 }
 
 function getSlotLabel(slot) {
@@ -98,6 +141,12 @@ function saveFavs() {
   document.getElementById('favCount').textContent = state.favs.size;
 }
 
+function saveOwnedArmors() {
+  localStorage.setItem('mhn_ownedArmors', JSON.stringify([...state.ownedArmors]));
+  const lbl = document.getElementById('ownedCountLabel');
+  if (lbl) lbl.textContent = state.ownedArmors.size;
+}
+
 function syncHeaderControls() {
   document.querySelectorAll('[data-body]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.body === state.bodyType);
@@ -109,126 +158,24 @@ function syncHeaderControls() {
   favBtn.classList.toggle('active', state.onlyFavs);
   favBtn.setAttribute('aria-pressed', String(state.onlyFavs));
   document.getElementById('favCount').textContent = state.favs.size;
+  const lbl = document.getElementById('ownedCountLabel');
+  if (lbl) lbl.textContent = state.ownedArmors.size;
 }
 
-// ==================== BUILDS VIEW ====================
-function renderWeaponCategoryStrip() {
-  const strip = document.getElementById('weaponCategoryStrip');
-  const cats = state.catalog.weaponCategories;
-  const counts = {};
-  for (const b of state.builds) {
-    counts[b.category] = (counts[b.category] || 0) + 1;
-  }
-
-  const items = [
-    { id: 'ALL', label: state.lang === 'en' ? 'All Weapons' : 'Alle Waffen', count: state.builds.length },
-    ...Object.entries(cats).map(([id, meta]) => ({
-      id,
-      label: state.lang === 'en' ? meta.en : meta.de,
-      count: counts[id] || 0,
-    })),
-  ];
-
-  strip.innerHTML = items
-    .map(
-      (c) => `
-      <button type="button" class="chip ${state.weaponCategory === c.id ? 'active' : ''}" data-cat="${esc(c.id)}">
-        <span>${esc(c.label)}</span>
-        <span class="chip-count">${c.count}</span>
-      </button>
-    `
-    )
-    .join('');
-}
-
-function renderElementFilterStrip() {
-  const strip = document.getElementById('elementFilterStrip');
-  const order = ['ALL', 'FIRE', 'WATER', 'THUNDER', 'ICE', 'DRAGON', 'BLAST', 'POISON', 'PARALYSIS', 'NO_ELEMENT', 'FARM'];
-  strip.innerHTML = order
-    .map((el) => {
-      const m = ELEMENT_META[el];
-      const label = state.lang === 'en' ? m.en : m.de;
-      return `
-        <button type="button" class="chip ${state.elementFilter === el ? 'active' : ''}" data-el="${esc(el)}">
-          ${el !== 'ALL' ? `<span class="el-dot" style="background:${m.color}"></span>` : ''}
-          <span>${esc(label)}</span>
-        </button>
-      `;
-    })
-    .join('');
-}
-
-function matchesBuildQuery(build, q) {
-  if (!q) return true;
-  const w = state.catalog.weapons[build.weapon];
-  const parts = [
-    build.titleDe,
-    build.titleEn,
-    build.focusDe,
-    build.focusEn,
-    w.nameDe,
-    w.nameEn,
-    w.forgeNameDe,
-    w.forgeNameEn,
-    getMonsterName(w.monsterId),
-    state.catalog.weaponCategories[build.category]?.de,
-    state.catalog.weaponCategories[build.category]?.en,
-  ];
-  for (const slot of SLOT_ORDER) {
-    const a = state.catalog.armors[build.armor[slot]];
-    parts.push(a.nameDe, a.nameEn, getMonsterName(a.monsterId));
-  }
-  for (const s of build.computedSkills) {
-    const sk = state.catalog.skills[s.id];
-    if (sk) parts.push(sk.nameDe, sk.nameEn);
-  }
-  return parts.join(' ').toLowerCase().includes(q);
-}
-
-function renderBuilds() {
-  const grid = document.getElementById('buildsGrid');
-  const q = state.buildQuery.trim().toLowerCase();
-
-  const filtered = state.builds.filter((b) => {
-    if (state.onlyFavs && !state.favs.has(b.id)) return false;
-    if (state.weaponCategory !== 'ALL' && b.category !== state.weaponCategory) return false;
-    if (state.elementFilter === 'FARM') {
-      if (b.playstyle !== 'FARM') return false;
-    } else if (state.elementFilter !== 'ALL' && b.element !== state.elementFilter) {
-      return false;
-    }
-    return matchesBuildQuery(b, q);
-  });
-
-  const metaEl = document.getElementById('buildsResultMeta');
-  metaEl.textContent =
-    state.lang === 'en'
-      ? `${filtered.length} of ${state.builds.length} Meta Sets`
-      : `${filtered.length} von ${state.builds.length} Top-Sets`;
-
-  if (!filtered.length) {
-    grid.innerHTML = `
-      <div class="empty-state">
-        <strong>${state.lang === 'en' ? 'No matching sets found' : 'Keine passenden Sets gefunden'}</strong>
-        <p>${state.lang === 'en' ? 'Try clearing a filter or search term.' : 'Filter zurücksetzen oder anderen Suchbegriff probieren.'}</p>
-      </div>
-    `;
-    return;
-  }
-
-  grid.innerHTML = filtered.map((b) => renderBuildCard(b)).join('');
-}
-
+// ==================== SHARED VISUAL TILE & BUILD CARD ====================
 function renderGearTile({ type, item, slotLabel, isWeapon = false }) {
   const names = getDisplayNames(item);
   const imgUrl = isWeapon ? item.imageUrl : getArmorImage(item);
   const monster = item.monsterId ? state.catalog.monsters[item.monsterId] : null;
-  const monsterName = monster ? (state.lang === 'en' ? monster.nameEn : monster.nameDe) : (state.lang === 'en' ? item.seriesEn : item.seriesDe);
+  const monsterName = monster
+    ? (state.lang === 'en' ? monster.nameEn : monster.nameDe)
+    : (state.lang === 'en' ? item.seriesEn : item.seriesDe);
   const forgeName = isWeapon ? getForgeName(item) : '';
   const elColor = isWeapon ? (ELEMENT_META[item.element]?.color || '#e5b85b') : '';
+  const isOwned = !isWeapon && state.ownedArmors.has(item.id);
 
   return `
-    <button type="button" class="gear-tile ${isWeapon ? 'is-weapon' : ''}" data-inspect-type="${type}" data-inspect-id="${esc(item.id)}" ${isWeapon ? `style="border-color:${elColor}55"` : ''}>
+    <button type="button" class="gear-tile ${isWeapon ? 'is-weapon' : ''} ${isOwned ? 'is-owned' : ''}" data-inspect-type="${type}" data-inspect-id="${esc(item.id)}" ${isWeapon ? `style="border-color:${elColor}55"` : ''}>
       <div class="tile-top">
         <span class="slot-label">${esc(slotLabel)}</span>
         ${monster?.iconUrl ? `<img class="monster-mini" src="${esc(monster.iconUrl)}" alt="${esc(monsterName)}" loading="lazy" />` : ''}
@@ -244,18 +191,47 @@ function renderGearTile({ type, item, slotLabel, isWeapon = false }) {
   `;
 }
 
-function renderBuildCard(b) {
+function getTierBadgeClass(tag) {
+  const t = (tag || '').toUpperCase();
+  if (t.includes('FARM')) return 'farm';
+  if (t.includes('COMFORT')) return 'comfort';
+  if (t.includes('BEGINNER')) return 'beginner';
+  if (t.includes('MAX DPS')) return 'maxdps';
+  if (t.includes('S+')) return '';
+  return 's';
+}
+
+function renderBuildCard(b, opts = {}) {
+  const key = b.registryKey || b.id;
+  state.buildRegistry.set(key, b);
+
   const w = state.catalog.weapons[b.weapon];
   const catMeta = state.catalog.weaponCategories[b.category];
   const catName = state.lang === 'en' ? catMeta.en : catMeta.de;
   const elMeta = ELEMENT_META[b.element] || ELEMENT_META.NO_ELEMENT;
   const isFav = state.favs.has(b.id);
-  const tierClass = b.tagDe.includes('FARM') ? 'farm' : b.tagDe.includes('S+') ? '' : 's';
+  const inCompare = state.compareList.some((x) => x.key === key);
+
+  const ev = b._eval || evaluateBuild(state.catalog, {
+    weaponId: b.weapon,
+    armorIds: b.armor,
+    weaponGrade: b.weaponGrade || 10,
+    armorGrade: b.armorGrade || 8,
+    driftsmelts: b.driftsmelts || [],
+    targetMonsterId: b.targetMonsterId || null,
+    styleAttackBonus: b.styleAttackBonus || 0,
+    styleElementBonus: b.styleElementBonus || 0,
+    styleAffinityBonus: b.styleAffinityBonus || 0,
+  });
+  b._eval = ev;
+
+  const verLabel = VERIFICATION_LABELS[b.verificationStatus || 'RECHNERISCH_GEPRUEFT']?.[state.lang === 'en' ? 'en' : 'de'] || '✓ Rechnerisch geprüft';
+  const inactiveSet = new Set(ev.inactiveSecrets.map((x) => x.skillId));
 
   const weaponTile = renderGearTile({
     type: 'weapon',
     item: w,
-    slotLabel: getSlotLabel('WEAPON'),
+    slotLabel: `${getSlotLabel('WEAPON')} G${ev.weaponGrade}`,
     isWeapon: true,
   });
 
@@ -268,14 +244,13 @@ function renderBuildCard(b) {
     })
   ).join('');
 
-  const topSkills = b.computedSkills
-    .slice(0, 7)
+  const topSkills = ev.skills
+    .slice(0, 8)
     .map((s) => {
-      const sk = state.catalog.skills[s.id];
-      const maxLvl = sk?.maxLevel || 5;
-      const isMax = s.level >= maxLvl;
+      const isMax = s.level >= s.maxLevel;
+      const isInactive = inactiveSet.has(s.id);
       return `
-        <span class="skill-pill ${isMax ? 'is-max' : ''}">
+        <span class="skill-pill ${isInactive ? 'is-inactive' : isMax ? 'is-max' : ''}" title="${isInactive ? 'Basis-Skill Stufe 5 fehlt' : ''}">
           <span>${esc(getSkillName(s.id))}</span>
           <span class="skill-lvl">St. ${s.level}</span>
         </span>
@@ -283,55 +258,664 @@ function renderBuildCard(b) {
     })
     .join('');
 
+  const driftCounts = {};
+  for (const d of ev.appliedDriftsmelts) driftCounts[d] = (driftCounts[d] || 0) + 1;
+  const driftPills = Object.entries(driftCounts)
+    .map(([id, cnt]) => `<span class="skill-pill is-drift">💎 ${esc(getSkillName(id))} ×${cnt}</span>`)
+    .join('');
+
   return `
-    <article class="build-card">
+    <article class="build-card ${opts.rank === 1 ? 'is-rank-1' : ''}">
       <div class="build-header">
         <div class="build-title-wrap">
           <div class="build-badges">
-            <span class="badge badge-tier ${tierClass}">${esc(b.tagDe)}</span>
+            <span class="badge badge-tier ${getTierBadgeClass(b.tagDe)}">${esc(b.tagDe)}</span>
             <span class="badge badge-cat">${esc(catName)}</span>
             <span class="badge badge-el">
               <span class="el-dot" style="background:${elMeta.color}"></span>
               ${esc(getElementLabel(b.element))}
             </span>
+            <span class="badge badge-verified">${esc(verLabel)}</span>
+            ${ev.inactiveSecrets.length ? `<span class="badge badge-warn">⚠ ${ev.inactiveSecrets.length} inakt. Geheimnis</span>` : ''}
           </div>
           <h2 class="build-title">${esc(state.lang === 'en' ? b.titleEn : b.titleDe)}</h2>
           <p class="build-focus">${esc(state.lang === 'en' ? b.focusEn : b.focusDe)}</p>
         </div>
         <button type="button" class="build-fav-btn ${isFav ? 'active' : ''}" data-fav-id="${esc(b.id)}" aria-label="Als Favorit merken" title="Set merken">★</button>
       </div>
+
+      <div class="build-metrics-bar">
+        <span class="metric-chip metric-real">Real-DPS: <strong>${fmtNum(ev.realDps.totalDamage)}</strong></span>
+        <span class="metric-chip metric-max">Max-DPS: <strong>${fmtNum(ev.maxDps.totalDamage)}</strong></span>
+        <span class="metric-chip">Affinität: <strong>${ev.realDps.affinity > 0 ? '+' : ''}${ev.realDps.affinity}%</strong></span>
+        <span class="metric-chip metric-comfort">Komfort: <strong>${ev.comfortScore}/100</strong></span>
+        ${b.categoryMode === 'FARM' ? `<span class="metric-chip">Teilebruch: <strong>×${ev.partbreakMultiplier.toFixed(2)}</strong></span>` : ''}
+        ${typeof opts.diffRealPct === 'number' && opts.rank > 1 ? `<span class="metric-chip metric-delta">vs #1: <strong>${opts.diffRealPct > 0 ? '+' : ''}${opts.diffRealPct}%</strong></span>` : ''}
+        <div class="build-actions">
+          <button type="button" class="btn-ghost" data-analyze-key="${esc(key)}">📊 Analyse</button>
+          <button type="button" class="btn-ghost ${inCompare ? 'active' : ''}" data-compare-key="${esc(key)}">⚖️ ${inCompare ? 'Im Vergleich' : 'Vergleich'}</button>
+          <button type="button" class="btn-ghost" data-share-key="${esc(key)}">🔗 Teilen</button>
+        </div>
+      </div>
+
       <div class="gear-grid">
         ${weaponTile}
         ${armorTiles}
       </div>
+
       <div class="build-skills">
         ${topSkills}
+        ${driftPills}
       </div>
     </article>
   `;
 }
 
-// ==================== FULL VISUAL CATALOG VIEW ====================
+// ==================== TAB 1: META-SETS ====================
+function renderWeaponCategoryStrip() {
+  const strip = document.getElementById('weaponCategoryStrip');
+  const cats = state.catalog.weaponCategories;
+  const counts = {};
+  for (const b of state.builds) counts[b.category] = (counts[b.category] || 0) + 1;
+
+  const items = [
+    { id: 'ALL', label: state.lang === 'en' ? 'All 14 Classes' : 'Alle 14 Klassen', count: state.builds.length },
+    ...Object.entries(cats).map(([id, meta]) => ({
+      id,
+      label: state.lang === 'en' ? meta.en : meta.de,
+      count: counts[id] || 0,
+    })),
+  ];
+
+  strip.innerHTML = items
+    .map((c) => `
+      <button type="button" class="chip ${state.weaponCategory === c.id ? 'active' : ''}" data-cat="${esc(c.id)}">
+        <span>${esc(c.label)}</span>
+        <span class="chip-count">${c.count}</span>
+      </button>
+    `)
+    .join('');
+}
+
+function renderModeFilterStrip() {
+  const strip = document.getElementById('modeFilterStrip');
+  const counts = {};
+  for (const b of state.builds) counts[b.categoryMode] = (counts[b.categoryMode] || 0) + 1;
+
+  const items = [
+    { id: 'ALL', label: state.lang === 'en' ? 'All Categories' : 'Alle Kategorien', count: state.builds.length },
+    ...Object.values(OPTIMIZATION_MODES).map((m) => ({
+      id: m.id,
+      label: `${m.code}. ${state.lang === 'en' ? m.nameEn : m.nameDe}`,
+      count: counts[m.id] || 0,
+    })),
+  ];
+
+  strip.innerHTML = items
+    .map((m) => `
+      <button type="button" class="chip ${state.modeFilter === m.id ? 'active' : ''}" data-mode="${esc(m.id)}">
+        <span>${esc(m.label)}</span>
+        <span class="chip-count">${m.count}</span>
+      </button>
+    `)
+    .join('');
+}
+
+function renderElementFilterStrip() {
+  const strip = document.getElementById('elementFilterStrip');
+  const order = ['ALL', 'FIRE', 'WATER', 'THUNDER', 'ICE', 'DRAGON', 'BLAST', 'POISON', 'PARALYSIS', 'NO_ELEMENT'];
+  strip.innerHTML = order
+    .map((el) => {
+      const m = ELEMENT_META[el];
+      return `
+        <button type="button" class="chip ${state.elementFilter === el ? 'active' : ''}" data-el="${esc(el)}">
+          ${el !== 'ALL' ? `<span class="el-dot" style="background:${m.color}"></span>` : ''}
+          <span>${esc(state.lang === 'en' ? m.en : m.de)}</span>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function matchesBuildQuery(build, q) {
+  if (!q) return true;
+  const w = state.catalog.weapons[build.weapon];
+  const parts = [
+    build.titleDe, build.titleEn, build.focusDe, build.focusEn, build.tagDe,
+    w.nameDe, w.nameEn, w.forgeNameDe, w.forgeNameEn,
+    getMonsterName(w.monsterId),
+    state.catalog.weaponCategories[build.category]?.de,
+    state.catalog.weaponCategories[build.category]?.en,
+  ];
+  for (const slot of SLOT_ORDER) {
+    const a = state.catalog.armors[build.armor[slot]];
+    parts.push(a.nameDe, a.nameEn, getMonsterName(a.monsterId));
+  }
+  for (const s of build.computedSkills || []) {
+    const sk = state.catalog.skills[s.id];
+    if (sk) parts.push(sk.nameDe, sk.nameEn);
+  }
+  return parts.join(' ').toLowerCase().includes(q);
+}
+
+function renderBuilds() {
+  const grid = document.getElementById('buildsGrid');
+  const q = state.buildQuery.trim().toLowerCase();
+
+  let filtered = state.builds.filter((b) => {
+    if (state.onlyFavs && !state.favs.has(b.id)) return false;
+    if (state.weaponCategory !== 'ALL' && b.category !== state.weaponCategory) return false;
+    if (state.modeFilter !== 'ALL' && b.categoryMode !== state.modeFilter) return false;
+    if (state.elementFilter !== 'ALL' && b.element !== state.elementFilter) return false;
+    return matchesBuildQuery(b, q);
+  });
+
+  if (state.buildSort === 'realDps') filtered = [...filtered].sort((a, b) => (b.metrics?.realDps || 0) - (a.metrics?.realDps || 0));
+  else if (state.buildSort === 'maxDps') filtered = [...filtered].sort((a, b) => (b.metrics?.maxDps || 0) - (a.metrics?.maxDps || 0));
+  else if (state.buildSort === 'comfort') filtered = [...filtered].sort((a, b) => (b.metrics?.comfortScore || 0) - (a.metrics?.comfortScore || 0));
+  else if (state.buildSort === 'farm') filtered = [...filtered].sort((a, b) => (b.metrics?.farmScore || 0) - (a.metrics?.farmScore || 0));
+
+  document.getElementById('buildsResultMeta').textContent =
+    state.lang === 'en'
+      ? `${filtered.length} of ${state.builds.length} Verified Sets`
+      : `${filtered.length} von ${state.builds.length} geprüften Sets`;
+
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="empty-state"><strong>Keine passenden Sets gefunden</strong><p>Filter zurücksetzen oder im Tab „Build-Optimizer“ dein individuelles Wunsch-Set berechnen.</p></div>`;
+    return;
+  }
+
+  // Render first 40 cleanly for instant mobile FPS (with button to reveal rest if ALL selected)
+  const cap = state.weaponCategory === 'ALL' && state.modeFilter === 'ALL' && !q ? 36 : filtered.length;
+  const visible = filtered.slice(0, cap);
+  let html = visible.map((b) => renderBuildCard(b)).join('');
+  if (filtered.length > cap) {
+    html += `<div class="load-more-wrap"><button type="button" class="btn-secondary" id="showAllBuildsBtn">Alle ${filtered.length} Sets anzeigen</button></div>`;
+  }
+  grid.innerHTML = html;
+
+  const showAll = document.getElementById('showAllBuildsBtn');
+  if (showAll) {
+    showAll.addEventListener('click', () => {
+      grid.innerHTML = filtered.map((b) => renderBuildCard(b)).join('');
+    });
+  }
+}
+
+// ==================== TAB 2: INTERACTIVE BUILD OPTIMIZER ====================
+function initOptimizerControls() {
+  const catSel = document.getElementById('optCategory');
+  const monSel = document.getElementById('optMonster');
+  const modeSel = document.getElementById('optMode');
+
+  catSel.innerHTML = Object.entries(state.catalog.weaponCategories)
+    .map(([id, m]) => `<option value="${esc(id)}">${esc(state.lang === 'en' ? m.en : m.de)}</option>`)
+    .join('');
+  catSel.value = state.optCategory;
+
+  const monstersSorted = Object.values(state.catalog.monsters).sort((a, b) =>
+    (state.lang === 'en' ? a.nameEn : a.nameDe).localeCompare(state.lang === 'en' ? b.nameEn : b.nameDe, 'de')
+  );
+  monSel.innerHTML = [
+    `<option value="">Allgemein (Elementschwäche angenommen)</option>`,
+    ...monstersSorted.map((m) => `<option value="${esc(m.id)}">${esc(state.lang === 'en' ? m.nameEn : m.nameDe)} (Schwäche: ${m.weakness.map(getElementLabel).join(', ') || '–'})</option>`),
+  ].join('');
+  monSel.value = state.optMonster;
+
+  modeSel.innerHTML = Object.values(OPTIMIZATION_MODES)
+    .map((m) => `<option value="${esc(m.id)}">${m.code}. ${esc(state.lang === 'en' ? m.nameEn : m.nameDe)}</option>`)
+    .join('');
+  modeSel.value = state.optMode;
+
+  // Custom driftsmelt dropdowns (5 slots)
+  const driftRow = document.getElementById('optCustomDriftsRow');
+  const driftOpts = [
+    `<option value="">— Leer —</option>`,
+    ...state.catalog.driftsmeltPool.map((skId) => `<option value="${esc(skId)}">${esc(getSkillName(skId))}</option>`),
+  ].join('');
+  driftRow.innerHTML = [0, 1, 2, 3, 4]
+    .map((i) => `<select data-drift-slot="${i}" aria-label="Driftsmelt Slot ${i + 1}">${driftOpts}</select>`)
+    .join('');
+
+  populateOptimizerWeapons();
+  updateOptimizerHints();
+}
+
+function populateOptimizerWeapons() {
+  const wSel = document.getElementById('optWeapon');
+  const targetM = state.optMonster ? state.catalog.monsters[state.optMonster] : null;
+  const list = Object.values(state.catalog.weapons)
+    .filter((w) => w.category === state.optCategory)
+    .sort((a, b) => {
+      const aWeak = targetM && targetM.weakness.includes(a.element) ? 1 : 0;
+      const bWeak = targetM && targetM.weakness.includes(b.element) ? 1 : 0;
+      if (aWeak !== bWeak) return bWeak - aWeak;
+      return (b.attack + b.elementAttack) - (a.attack + a.elementAttack);
+    });
+
+  wSel.innerHTML = list
+    .map((w) => {
+      const elLbl = getElementLabel(w.element);
+      const star = targetM && targetM.weakness.includes(w.element) ? '★ ' : '';
+      const name = state.lang === 'en' ? w.nameEn : w.nameDe;
+      return `<option value="${esc(w.id)}">${star}${esc(name)} [${esc(elLbl)} · ATK ${w.attack}${w.elementAttack ? ` + ${w.elementAttack}` : ''} · ${w.critical}%]</option>`;
+    })
+    .join('');
+
+  if (list.some((w) => w.id === state.optWeapon)) {
+    wSel.value = state.optWeapon;
+  } else if (list.length) {
+    state.optWeapon = list[0].id;
+    wSel.value = state.optWeapon;
+  }
+  updateOptimizerHints();
+}
+
+function updateOptimizerHints() {
+  const m = state.optMonster ? state.catalog.monsters[state.optMonster] : null;
+  document.getElementById('optMonsterInfo').textContent = m
+    ? `Schwächen: ${m.weakness.map(getElementLabel).join(', ') || 'Keine'} · Zerstörbare Teile: ${(m.breakableParts || []).map((p) => p.name).join(', ') || 'Standard'}`
+    : 'Wenn kein Monster gewählt ist, wird passende Elementschwäche angenommen.';
+
+  const w = state.catalog.weapons[state.optWeapon];
+  if (w) {
+    const specParts = [];
+    if (w.spec?.shellingType) specParts.push(`Schusstyp: ${w.spec.shellingType}`);
+    if (w.spec?.phialType) specParts.push(`Phiole: ${w.spec.phialType}`);
+    if (w.spec?.arrows) specParts.push(`Pfeile: ${w.spec.arrows.join(' → ')}`);
+    if (w.spec?.ammo) specParts.push(`Empf. Rückstoß ${w.spec.reqRecoil} / Nachladen ${w.spec.reqReload}`);
+    if (w.styleCustomizable) specParts.push('Waffenstil anpassbar');
+    document.getElementById('optWeaponInfo').textContent =
+      `${WEAPON_PROFILES[w.category]?.noteDe || ''}${specParts.length ? ` · ${specParts.join(' · ')}` : ''}`;
+  }
+
+  const modeMeta = OPTIMIZATION_MODES[state.optMode];
+  document.getElementById('optModeHint').textContent = modeMeta ? (state.lang === 'en' ? modeMeta.descEn : modeMeta.descDe) : '';
+}
+
+function runOptimizerUI() {
+  const out = document.getElementById('optimizerResults');
+  if (!state.optWeapon) return;
+
+  const requiredSkills = {};
+  document.querySelectorAll('#optComfortChecks input:checked').forEach((cb) => {
+    const [id, lvl] = cb.value.split(':');
+    requiredSkills[id] = Number(lvl);
+  });
+
+  const driftsmelts = state.optDriftMode === 'custom'
+    ? [...document.querySelectorAll('[data-drift-slot]')].map((s) => s.value).filter(Boolean)
+    : [];
+
+  const useOwnedOnly = document.getElementById('optUseOwnedOnly').checked && state.ownedArmors.size >= 5;
+  const styleAttackBonus = Number(document.getElementById('optStyleAtk').value) || 0;
+  const styleElementBonus = Number(document.getElementById('optStyleEle').value) || 0;
+  const styleAffinityBonus = Number(document.getElementById('optStyleAff').value) || 0;
+
+  const t0 = performance.now();
+  const top3 = optimizeBuilds(state.catalog, {
+    weaponId: state.optWeapon,
+    mode: state.optMode,
+    weaponGrade: Number(state.optWeaponGrade),
+    armorGrade: Number(state.optArmorGrade),
+    targetMonsterId: state.optMonster || null,
+    requiredSkills,
+    driftsmelts,
+    autoDriftsmelt: state.optDriftMode === 'auto',
+    ownedArmorIds: useOwnedOnly ? [...state.ownedArmors] : null,
+    styleAttackBonus,
+    styleElementBonus,
+    styleAffinityBonus,
+  });
+  const ms = Math.round(performance.now() - t0);
+  state.optLastResults = top3;
+
+  const w = state.catalog.weapons[state.optWeapon];
+  const modeMeta = OPTIMIZATION_MODES[state.optMode];
+
+  const cardsHtml = top3
+    .map((res) => {
+      const ev = res.evaluation;
+      const key = `opt-${res.rank}-${w.id}-${state.optMode}`;
+      const bObj = {
+        id: key,
+        registryKey: key,
+        titleDe: `#${res.rank} Optimum · ${w.nameDe}`,
+        titleEn: `#${res.rank} Optimal · ${w.nameEn}`,
+        tagDe: res.rank === 1 ? `#1 ${modeMeta.nameDe}` : `#${res.rank} Alternative`,
+        categoryMode: state.optMode,
+        focusDe: `Berechnet in ${ms} ms aus 375 Rüstungen · Ziel-Score: ${fmtNum(res.objectiveScore)}${res.rank > 1 ? ` (${res.diffRealPct}% Real-DPS vs #1)` : ' (Bestwert)'}`,
+        focusEn: `Computed in ${ms} ms across 375 armors · Score: ${fmtNum(res.objectiveScore)}`,
+        weapon: w.id,
+        category: w.category,
+        element: w.element,
+        weaponGrade: Number(state.optWeaponGrade),
+        armorGrade: Number(state.optArmorGrade),
+        armor: res.armorIds,
+        driftsmelts: res.driftsmelts,
+        targetMonsterId: state.optMonster || null,
+        styleAttackBonus,
+        styleElementBonus,
+        styleAffinityBonus,
+        verificationStatus: 'RECHNERISCH_GEPRUEFT',
+        _eval: ev,
+      };
+      return renderBuildCard(bObj, { rank: res.rank, diffRealPct: res.diffRealPct });
+    })
+    .join('');
+
+  out.innerHTML = cardsHtml || `<div class="empty-state">Keine gültige Kombination für diese Einschränkungen gefunden.</div>`;
+}
+
+// ==================== DAMAGE BREAKDOWN MODAL ====================
+function openDamageModal(buildKey) {
+  const b = state.buildRegistry.get(buildKey);
+  if (!b) return;
+  const ev = b._eval || evaluateBuild(state.catalog, {
+    weaponId: b.weapon,
+    armorIds: b.armor,
+    weaponGrade: b.weaponGrade || 10,
+    armorGrade: b.armorGrade || 8,
+    driftsmelts: b.driftsmelts || [],
+    targetMonsterId: b.targetMonsterId || null,
+  });
+  const w = state.catalog.weapons[b.weapon];
+  const modal = document.getElementById('itemModal');
+  const sheet = document.getElementById('modalSheet');
+  sheet.classList.add('wide');
+
+  const realRawPct = ev.realDps.totalDamage > 0 ? Math.round((ev.realDps.rawDamage / ev.realDps.totalDamage) * 100) : 100;
+  const realElePct = 100 - realRawPct;
+  const maxRawPct = ev.maxDps.totalDamage > 0 ? Math.round((ev.maxDps.rawDamage / ev.maxDps.totalDamage) * 100) : 100;
+  const maxElePct = 100 - maxRawPct;
+
+  const contribRows = ev.realDps.contributions
+    .map((c) => `
+      <tr>
+        <td><strong>${esc(getSkillName(c.skillId))}</strong> St. ${c.level}</td>
+        <td>${esc(c.label)}</td>
+        <td>${Math.round(c.uptime * 100)} %</td>
+      </tr>
+    `)
+    .join('');
+
+  const warningsHtml = [
+    ...ev.inactiveSecrets.map((s) => `⚠ Inaktives Geheimnis: <strong>${esc(getSkillName(s.skillId))}</strong> benötigt <strong>${esc(getSkillName(s.requiresSkillId))} St. ${s.requiredLevel}</strong> (aktuell St. ${s.actualLevel}) → Bonus = 0.`),
+    ...ev.realDps.warnings.map((msg) => `⚠ ${esc(msg)}`),
+  ];
+
+  const altsHtml = (b.alternatives || []).length
+    ? `
+      <div class="modal-section-title">Vergleich mit Top-Alternativen (gleiche Waffe)</div>
+      <table class="contrib-table">
+        <thead><tr><th>Rang</th><th>Rüstungsteile</th><th>Real-DPS</th><th>Delta</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>#1 (Aktiv)</strong></td>
+            <td>${SLOT_ORDER.map((s) => esc(state.catalog.armors[b.armor[s]].nameDe)).join(', ')}</td>
+            <td><strong>${fmtNum(ev.realDps.totalDamage)}</strong></td>
+            <td>Basis</td>
+          </tr>
+          ${b.alternatives.map((a) => `
+            <tr>
+              <td>#${a.rank}</td>
+              <td>${SLOT_ORDER.map((s) => esc(state.catalog.armors[a.armor[s]].nameDe)).join(', ')}</td>
+              <td>${fmtNum(a.realDps)}</td>
+              <td>${a.diffRealPct > 0 ? '+' : ''}${a.diffRealPct}%</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `
+    : '';
+
+  document.getElementById('modalBody').innerHTML = `
+    <h2 class="modal-title" id="modalTitle">📊 Schadensanalyse: ${esc(state.lang === 'en' ? b.titleEn : b.titleDe)}</h2>
+    <div class="modal-subtitle">${esc(w.nameDe)} (Grad ${ev.weaponGrade}) · Rüstung Grad ${ev.armorGrade} · Verteidigung ${ev.totalDefense}</div>
+
+    <div class="dmg-compare-grid">
+      <div class="dmg-box highlight">
+        <div class="modal-section-title" style="margin-top:0">Real-World DPS (Praxis)</div>
+        <div class="dmg-big">${fmtNum(ev.realDps.totalDamage)}</div>
+        <div class="dmg-bar">
+          <div class="dmg-bar-raw" style="width:${realRawPct}%" title="Rohschaden ${realRawPct}%"></div>
+          <div class="dmg-bar-ele" style="width:${realElePct}%" title="Elementschaden ${realElePct}%"></div>
+        </div>
+        <div class="field-hint">
+          Roh: <strong>${fmtNum(ev.realDps.rawDamage)}</strong> (${realRawPct}%) ·
+          Element: <strong>${fmtNum(ev.realDps.elementDamage)}</strong> (${realElePct}%)<br/>
+          Affinität: <strong>${ev.realDps.affinity}%</strong> (Crit-Faktor ×${ev.realDps.rawCritMultiplier}) ·
+          Global ×${ev.realDps.globalMultiplier} · Tempo ×${ev.realDps.tempoMultiplier}<br/>
+          Schwachstellen-Quote: <strong>${ev.realDps.weakspotUptime}%</strong>
+        </div>
+      </div>
+
+      <div class="dmg-box">
+        <div class="modal-section-title" style="margin-top:0">Max DPS (Theoretisch, 100% Uptime)</div>
+        <div class="dmg-big" style="color:#fda4af">${fmtNum(ev.maxDps.totalDamage)}</div>
+        <div class="dmg-bar">
+          <div class="dmg-bar-raw" style="width:${maxRawPct}%"></div>
+          <div class="dmg-bar-ele" style="width:${maxElePct}%"></div>
+        </div>
+        <div class="field-hint">
+          Roh: <strong>${fmtNum(ev.maxDps.rawDamage)}</strong> (${maxRawPct}%) ·
+          Element: <strong>${fmtNum(ev.maxDps.elementDamage)}</strong> (${maxElePct}%)<br/>
+          Affinität: <strong>${ev.maxDps.affinity}%</strong> (Crit-Faktor ×${ev.maxDps.rawCritMultiplier}) ·
+          Global ×${ev.maxDps.globalMultiplier} · Tempo ×${ev.maxDps.tempoMultiplier}<br/>
+          Komfort: <strong>${ev.comfortScore}/100</strong> · Teilezerstörer-Multiplikator: <strong>×${ev.partbreakMultiplier.toFixed(2)}</strong>
+        </div>
+      </div>
+    </div>
+
+    ${warningsHtml.length ? `<div class="info-box warning-box"><h3>Mechanische Hinweise</h3><ul class="method-list">${warningsHtml.map((x) => `<li>${x}</li>`).join('')}</ul></div>` : ''}
+
+    <div class="modal-section-title">Aktive Skill-Boni &amp; Aktivierungsraten (Real-World)</div>
+    <table class="contrib-table">
+      <thead><tr><th>Fähigkeit</th><th>Wirkung</th><th>Real-Uptime</th></tr></thead>
+      <tbody>${contribRows || '<tr><td colspan="3">Nur Basis-Waffenwerte</td></tr>'}</tbody>
+    </table>
+
+    ${altsHtml}
+
+    <div class="info-box" style="margin-top:14px">
+      <h3>Berechnungsbedingungen &amp; Transparenz</h3>
+      <p>
+        <strong>Waffenprofil:</strong> ${esc(ev.profile.noteDe)}<br/>
+        <strong>Trefferzonen-Modell:</strong> ${esc(ev.assumptions.hitzoneModel)} ·
+        <strong>Element:</strong> ${esc(ev.assumptions.elementModel)} ·
+        <strong>Driftsmelts:</strong> ${ev.appliedDriftsmelts.length}/${ev.totalDriftSlots} Slots belegt ·
+        <strong>Waffenstil-Bonus:</strong> ${ev.assumptions.styleBonusApplied ? 'Aktiv (benutzerdefiniert)' : '0 (Standard)'}
+      </p>
+    </div>
+  `;
+
+  modal.classList.remove('hidden');
+}
+
+// ==================== SIDE-BY-SIDE COMPARE TRAY & MODAL ====================
+function toggleCompare(key) {
+  const existing = state.compareList.findIndex((x) => x.key === key);
+  if (existing >= 0) {
+    state.compareList.splice(existing, 1);
+  } else {
+    if (state.compareList.length >= 3) {
+      showToast('Maximal 3 Builds gleichzeitig vergleichbar.');
+      return;
+    }
+    const b = state.buildRegistry.get(key);
+    if (!b) return;
+    state.compareList.push({ key, build: b });
+  }
+  renderCompareTray();
+  if (state.tab === 'builds') renderBuilds();
+  if (state.tab === 'optimizer' && state.optLastResults.length) runOptimizerUI();
+}
+
+function renderCompareTray() {
+  const tray = document.getElementById('compareTray');
+  const items = document.getElementById('compareTrayItems');
+  document.getElementById('compareCount').textContent = state.compareList.length;
+
+  if (!state.compareList.length) {
+    tray.classList.add('hidden');
+    return;
+  }
+  tray.classList.remove('hidden');
+  items.innerHTML = state.compareList
+    .map((entry) => `
+      <span class="compare-pill">
+        <span>${esc(entry.build.titleDe)}</span>
+        <button type="button" data-remove-compare="${esc(entry.key)}" aria-label="Entfernen">✕</button>
+      </span>
+    `)
+    .join('');
+}
+
+function openCompareModal() {
+  if (state.compareList.length < 2) {
+    showToast('Bitte mindestens 2 Builds zum Vergleichen auswählen.');
+    return;
+  }
+  const modal = document.getElementById('itemModal');
+  const sheet = document.getElementById('modalSheet');
+  sheet.classList.add('wide');
+
+  const bestReal = Math.max(...state.compareList.map((e) => e.build._eval.realDps.totalDamage));
+
+  const colsHtml = state.compareList
+    .map(({ build }) => {
+      const ev = build._eval;
+      const w = state.catalog.weapons[build.weapon];
+      const isWinner = ev.realDps.totalDamage === bestReal;
+      const delta = bestReal > 0 ? Math.round(((ev.realDps.totalDamage - bestReal) / bestReal) * 1000) / 10 : 0;
+
+      const miniGear = [
+        `<div class="compare-mini-slot"><img src="${esc(w.imageUrl)}" alt="" /><span>${esc(w.nameDe)}</span></div>`,
+        ...SLOT_ORDER.map((s) => {
+          const a = state.catalog.armors[build.armor[s]];
+          return `<div class="compare-mini-slot"><img src="${esc(getArmorImage(a))}" alt="" /><span>${esc(a.nameDe)}</span></div>`;
+        }),
+      ].join('');
+
+      const skHtml = ev.skills
+        .slice(0, 7)
+        .map((s) => `<span class="skill-pill ${s.level >= s.maxLevel ? 'is-max' : ''}">${esc(getSkillName(s.id))} <strong>${s.level}</strong></span>`)
+        .join('');
+
+      return `
+        <div class="compare-col ${isWinner ? 'winner' : ''}">
+          <div class="build-badges">
+            ${isWinner ? `<span class="badge badge-tier">🏆 Real-DPS Sieger</span>` : `<span class="badge badge-warn">${delta}% vs #1</span>`}
+            <span class="badge badge-cat">${esc(build.tagDe)}</span>
+          </div>
+          <h3 style="margin:6px 0 4px;font-size:0.98rem">${esc(build.titleDe)}</h3>
+          <div class="modal-stats" style="margin-top:8px">
+            <span class="stat-chip">Real-DPS: <strong style="color:var(--gold)">${fmtNum(ev.realDps.totalDamage)}</strong></span>
+            <span class="stat-chip">Max-DPS: <strong>${fmtNum(ev.maxDps.totalDamage)}</strong></span>
+            <span class="stat-chip">Roh / Ele: <strong>${fmtNum(ev.realDps.rawDamage)} / ${fmtNum(ev.realDps.elementDamage)}</strong></span>
+            <span class="stat-chip">Affinität: <strong>${ev.realDps.affinity}%</strong></span>
+            <span class="stat-chip">Komfort: <strong>${ev.comfortScore}/100</strong></span>
+            <span class="stat-chip">Farm: <strong>${fmtNum(ev.farmScore)}</strong></span>
+          </div>
+          <div class="compare-mini-gear">${miniGear}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px">${skHtml}</div>
+        </div>
+      `;
+    })
+    .join('');
+
+  document.getElementById('modalBody').innerHTML = `
+    <h2 class="modal-title" id="modalTitle">⚖️ Direkter Build-Vergleich (${state.compareList.length} Sets)</h2>
+    <div class="compare-columns">${colsHtml}</div>
+  `;
+  modal.classList.remove('hidden');
+}
+
+// ==================== SHARE & COPY BUILD ====================
+function shareBuild(key) {
+  const b = state.buildRegistry.get(key);
+  if (!b) return;
+  const w = state.catalog.weapons[b.weapon];
+  const ev = b._eval;
+
+  const payload = {
+    w: b.weapon,
+    wg: b.weaponGrade || 10,
+    ag: b.armorGrade || 8,
+    a: SLOT_ORDER.map((s) => b.armor[s]),
+    d: b.driftsmelts || [],
+  };
+  const hash = '#build=' + encodeURIComponent(btoa(JSON.stringify(payload)));
+  const url = `${location.origin}${location.pathname}${hash}`;
+
+  const lines = [
+    `MHN Visual Sets – ${b.titleDe}`,
+    `Waffe: ${w.nameDe} (G${ev.weaponGrade})`,
+    ...SLOT_ORDER.map((s) => `${getSlotLabel(s)}: ${state.catalog.armors[b.armor[s]].nameDe}`),
+    ev.appliedDriftsmelts.length ? `Driftsmelts: ${ev.appliedDriftsmelts.map(getSkillName).join(', ')}` : '',
+    `Real-DPS: ${fmtNum(ev.realDps.totalDamage)} | Max-DPS: ${fmtNum(ev.maxDps.totalDamage)} | Komfort: ${ev.comfortScore}/100`,
+    `Link: ${url}`,
+  ].filter(Boolean);
+
+  navigator.clipboard?.writeText(lines.join('\n')).then(
+    () => showToast('Build & Direktlink in Zwischenablage kopiert!'),
+    () => showToast('Link bereit: ' + url)
+  );
+  history.replaceState(null, '', hash);
+}
+
+function checkSharedBuildHash() {
+  if (!location.hash.startsWith('#build=')) return;
+  try {
+    const raw = JSON.parse(atob(decodeURIComponent(location.hash.slice(7))));
+    if (!raw?.w || !state.catalog.weapons[raw.w] || !Array.isArray(raw.a) || raw.a.length !== 5) return;
+    const armor = {};
+    SLOT_ORDER.forEach((s, i) => { armor[s] = raw.a[i]; });
+    const w = state.catalog.weapons[raw.w];
+    const sharedKey = 'shared-build';
+    const bObj = {
+      id: sharedKey,
+      registryKey: sharedKey,
+      titleDe: `Geteiltes Build · ${w.nameDe}`,
+      titleEn: `Shared Build · ${w.nameEn}`,
+      tagDe: 'GETEILT',
+      categoryMode: 'REAL_DPS',
+      focusDe: 'Per Direktlink geladenes Build',
+      focusEn: 'Build loaded via direct link',
+      weapon: w.id,
+      category: w.category,
+      element: w.element,
+      weaponGrade: raw.wg || 10,
+      armorGrade: raw.ag || 8,
+      armor,
+      driftsmelts: raw.d || [],
+      verificationStatus: 'RECHNERISCH_GEPRUEFT',
+    };
+    state.buildRegistry.set(sharedKey, bObj);
+    openDamageModal(sharedKey);
+  } catch {
+    // Ignore malformed hash
+  }
+}
+
+// ==================== TAB 3: FULL VISUAL CATALOG ====================
 function populateCatalogFilters() {
   const subSel = document.getElementById('catalogSubFilter');
   const monSel = document.getElementById('catalogMonsterFilter');
   const elSel = document.getElementById('catalogElementFilter');
 
   if (state.catalogType === 'weapons') {
-    const opts = [
-      `<option value="ALL">${state.lang === 'en' ? 'All Weapon Types' : 'Alle Waffenarten'}</option>`,
+    subSel.innerHTML = [
+      `<option value="ALL">${state.lang === 'en' ? 'All 14 Weapon Types' : 'Alle 14 Waffenarten'}</option>`,
       ...Object.entries(state.catalog.weaponCategories).map(
         ([id, m]) => `<option value="${esc(id)}">${esc(state.lang === 'en' ? m.en : m.de)}</option>`
       ),
-    ];
-    subSel.innerHTML = opts.join('');
+    ].join('');
     elSel.classList.remove('hidden');
     elSel.innerHTML = ['ALL', 'FIRE', 'WATER', 'THUNDER', 'ICE', 'DRAGON', 'BLAST', 'POISON', 'PARALYSIS', 'SLEEP', 'NO_ELEMENT']
-      .map((el) => {
-        const label = el === 'ALL' ? (state.lang === 'en' ? 'All Elements' : 'Alle Elemente') : (ELEMENT_META[el]?.[state.lang === 'en' ? 'en' : 'de'] || el);
-        return `<option value="${el}">${esc(label)}</option>`;
-      })
+      .map((el) => `<option value="${el}">${esc(el === 'ALL' ? (state.lang === 'en' ? 'All Elements' : 'Alle Elemente') : getElementLabel(el))}</option>`)
       .join('');
+    elSel.value = state.catalogElement;
   } else {
     subSel.innerHTML = [
       `<option value="ALL">${state.lang === 'en' ? 'All Armor Slots' : 'Alle Rüstungs-Slots'}</option>`,
@@ -340,13 +924,12 @@ function populateCatalogFilters() {
     elSel.classList.add('hidden');
   }
   subSel.value = state.catalogSub;
-  if (state.catalogType === 'weapons') elSel.value = state.catalogElement;
 
   const monstersSorted = Object.values(state.catalog.monsters).sort((a, b) =>
     (state.lang === 'en' ? a.nameEn : a.nameDe).localeCompare(state.lang === 'en' ? b.nameEn : b.nameDe, 'de')
   );
   monSel.innerHTML = [
-    `<option value="ALL">${state.lang === 'en' ? 'All Monsters' : 'Alle Monster'}</option>`,
+    `<option value="ALL">${state.lang === 'en' ? 'All 73 Monsters' : 'Alle 73 Monster'}</option>`,
     ...monstersSorted.map((m) => `<option value="${esc(m.id)}">${esc(state.lang === 'en' ? m.nameEn : m.nameDe)}</option>`),
   ].join('');
   monSel.value = state.catalogMonster;
@@ -366,15 +949,8 @@ function renderCatalog() {
     if (state.catalogMonster !== 'ALL' && item.monsterId !== state.catalogMonster) return false;
     if (isWeapons && state.catalogElement !== 'ALL' && item.element !== state.catalogElement) return false;
     if (q) {
-      const hay = [
-        item.nameDe,
-        item.nameEn,
-        item.forgeNameDe,
-        item.forgeNameEn,
-        item.seriesDe,
-        item.seriesEn,
-        getMonsterName(item.monsterId),
-      ]
+      const skNames = (item.skills || []).map((s) => `${getSkillName(s.id)} ${state.catalog.skills[s.id]?.nameEn || ''}`).join(' ');
+      const hay = [item.nameDe, item.nameEn, item.forgeNameDe, item.forgeNameEn, item.seriesDe, item.seriesEn, getMonsterName(item.monsterId), skNames]
         .join(' ')
         .toLowerCase();
       if (!hay.includes(q)) return false;
@@ -385,22 +961,18 @@ function renderCatalog() {
   document.getElementById('catalogResultMeta').textContent = `${filtered.length} ${isWeapons ? 'Waffen' : 'Rüstungsteile'}`;
 
   const visible = filtered.slice(0, state.catalogLimit);
-  if (!visible.length) {
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">Keine Teile gefunden.</div>`;
-  } else {
-    grid.innerHTML = visible
-      .map((item) =>
-        renderGearTile({
-          type: isWeapons ? 'weapon' : 'armor',
-          item,
-          slotLabel: isWeapons
-            ? (state.catalog.weaponCategories[item.category]?.short || item.category)
-            : getSlotLabel(item.slot),
-          isWeapon: isWeapons,
-        })
-      )
-      .join('');
-  }
+  grid.innerHTML = visible.length
+    ? visible
+        .map((item) =>
+          renderGearTile({
+            type: isWeapons ? 'weapon' : 'armor',
+            item,
+            slotLabel: isWeapons ? (state.catalog.weaponCategories[item.category]?.short || item.category) : getSlotLabel(item.slot),
+            isWeapon: isWeapons,
+          })
+        )
+        .join('')
+    : `<div class="empty-state" style="grid-column:1/-1">Keine Teile gefunden.</div>`;
 
   const loadMoreBtn = document.getElementById('loadMoreCatalog');
   if (filtered.length > state.catalogLimit) {
@@ -411,85 +983,60 @@ function renderCatalog() {
   }
 }
 
-// ==================== VISUAL ZOOM MODAL ====================
+// ==================== ITEM ZOOM INSPECTOR MODAL ====================
 function openInspectModal(type, id) {
   const modal = document.getElementById('itemModal');
-  const body = document.getElementById('modalBody');
+  const sheet = document.getElementById('modalSheet');
+  sheet.classList.remove('wide');
+
   const isWeapon = type === 'weapon';
   const item = isWeapon ? state.catalog.weapons[id] : state.catalog.armors[id];
   if (!item) return;
 
   const monster = item.monsterId ? state.catalog.monsters[item.monsterId] : null;
   const monsterName = monster ? (state.lang === 'en' ? monster.nameEn : monster.nameDe) : (item.seriesDe || '');
+
   const visualsHtml = isWeapon
-    ? `
-      <div class="modal-img-card">
-        <img src="${esc(item.imageUrl)}" alt="${esc(item.nameDe)}" />
-        <div class="modal-img-cap">${esc(state.catalog.weaponCategories[item.category]?.de || item.category)}</div>
-      </div>
-    `
-    : `
-      <div class="modal-img-card">
-        <img src="${esc(item.mImageUrl)}" alt="${esc(item.nameDe)} Typ A" />
-        <div class="modal-img-cap">Typ A (♂)</div>
-      </div>
-      <div class="modal-img-card">
-        <img src="${esc(item.fImageUrl)}" alt="${esc(item.nameDe)} Typ B" />
-        <div class="modal-img-cap">Typ B (♀)</div>
-      </div>
-    `;
+    ? `<div class="modal-img-card"><img src="${esc(item.imageUrl)}" alt="${esc(item.nameDe)}" /><div class="modal-img-cap">${esc(state.catalog.weaponCategories[item.category]?.de || item.category)}</div></div>`
+    : `<div class="modal-img-card"><img src="${esc(item.mImageUrl)}" alt="${esc(item.nameDe)} Typ A" /><div class="modal-img-cap">Typ A (♂)</div></div>
+       <div class="modal-img-card"><img src="${esc(item.fImageUrl)}" alt="${esc(item.nameDe)} Typ B" /><div class="modal-img-cap">Typ B (♀)</div></div>`;
 
-  const statsHtml = isWeapon
-    ? `
-      <span class="stat-chip">Angriff (G10.5): <strong>${item.attack}</strong></span>
-      ${item.elementAttack ? `<span class="stat-chip">${esc(getElementLabel(item.element))}: <strong>${item.elementAttack}</strong></span>` : ''}
-      <span class="stat-chip">Affinität: <strong>${item.critical > 0 ? '+' : ''}${item.critical}%</strong></span>
-      <span class="stat-chip">Ab Grad: <strong>G${item.minGrade}</strong></span>
-    `
-    : `
-      <span class="stat-chip">Slot: <strong>${esc(getSlotLabel(item.slot))}</strong></span>
-      <span class="stat-chip">Verteidigung (Max): <strong>${item.maxDefense}</strong></span>
-      <span class="stat-chip">Gleitschmelz-Plätze: <strong>${item.driftsmeltSlots}</strong></span>
-      <span class="stat-chip">Ab Grad: <strong>G${item.minGrade}</strong></span>
-    `;
+  const specItems = [];
+  if (isWeapon && item.spec) {
+    if (item.spec.shellingType) specItems.push(`Schusstyp: <strong>${esc(item.spec.shellingType)}</strong>`);
+    if (item.spec.phialType) specItems.push(`Phiolentyp: <strong>${esc(item.spec.phialType)}</strong>`);
+    if (item.spec.arrows) specItems.push(`Ladestufen: <strong>${esc(item.spec.arrows.join(' → '))}</strong>`);
+    if (item.spec.ammo) specItems.push(`Munition: <strong>${item.spec.ammo.map((a) => `${a.type}(${a.cap})`).join(', ')}</strong> · Rückstoß ${item.spec.reqRecoil} / Nachladen ${item.spec.reqReload}`);
+    if (item.spec.melodies) specItems.push(`Melodien: <strong>${esc(item.spec.melodies.join(', '))}</strong>`);
+  }
 
-  const skillsHtml = item.skills?.length
-    ? item.skills
-        .map((s) => `<span class="skill-pill"><span>${esc(getSkillName(s.id))}</span><span class="skill-lvl">St. ${s.level}</span></span>`)
-        .join('')
-    : `<span class="muted">Keine eingebauten Fähigkeiten</span>`;
+  const gradeTableRows = Object.entries(item.grades || {})
+    .map(([g, snap]) =>
+      isWeapon
+        ? `<tr><td>G${g}</td><td>${snap.atk}</td><td>${snap.ele || '–'}</td><td>${snap.crit}%</td></tr>`
+        : `<tr><td>G${g}</td><td>${snap.def}</td><td>${snap.slots}</td><td>${(snap.skills || []).map((s) => `${esc(getSkillName(s.id))} ${s.level}`).join(', ')}</td></tr>`
+    )
+    .join('');
 
-  const matchingBuilds = state.builds.filter((b) =>
-    isWeapon ? b.weapon === id : Object.values(b.armor).includes(id)
-  );
+  const isOwned = !isWeapon && state.ownedArmors.has(id);
 
-  body.innerHTML = `
+  document.getElementById('modalBody').innerHTML = `
     <div class="modal-visuals">${visualsHtml}</div>
     <h2 class="modal-title" id="modalTitle">${esc(item.nameDe)}</h2>
     <div class="modal-subtitle">
       Englisch: ${esc(item.nameEn)}
       ${item.forgeNameDe ? ` · Schmiedename: ${esc(item.forgeNameDe)}` : ''}
     </div>
-    ${
-      monsterName
-        ? `<div class="modal-monster-row">
-            ${monster?.iconUrl ? `<img src="${esc(monster.iconUrl)}" alt="${esc(monsterName)}" />` : ''}
-            <span>Monster / Set: ${esc(monsterName)}</span>
-          </div>`
-        : ''
-    }
-    <div class="modal-stats">${statsHtml}</div>
-    <div class="modal-section-title">Fähigkeiten (Max-Grad)</div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;">${skillsHtml}</div>
-    ${
-      matchingBuilds.length
-        ? `<div class="modal-actions">
-            <button type="button" class="btn-secondary" data-filter-item-name="${esc(item.nameDe)}">
-              ${matchingBuilds.length} Top-Kombi${matchingBuilds.length > 1 ? 's' : ''} mit diesem Teil zeigen
-            </button>
-          </div>`
-        : ''
-    }
+    ${monsterName ? `<div class="modal-monster-row">${monster?.iconUrl ? `<img src="${esc(monster.iconUrl)}" alt="" />` : ''}<span>Monster / Set: ${esc(monsterName)}</span></div>` : ''}
+    ${specItems.length ? `<div class="modal-stats">${specItems.map((s) => `<span class="stat-chip">${s}</span>`).join('')}</div>` : ''}
+    <div class="modal-section-title">Grad-Fortschritt (Offizielle Werte)</div>
+    <table class="contrib-table">
+      <thead>${isWeapon ? '<tr><th>Grad</th><th>Angriff</th><th>Element</th><th>Affinität</th></tr>' : '<tr><th>Grad</th><th>Vert.</th><th>Slots</th><th>Fähigkeiten</th></tr>'}</thead>
+      <tbody>${gradeTableRows}</tbody>
+    </table>
+    <div class="modal-actions">
+      ${isWeapon ? `<button type="button" class="btn-primary" data-optimize-weapon="${esc(id)}">🧮 Mit dieser Waffe optimieren</button>` : `<button type="button" class="btn-secondary" data-toggle-owned="${esc(id)}">${isOwned ? '✓ Im eigenen Bestand (entfernen)' : '+ Zu meinem Bestand hinzufügen'}</button>`}
+    </div>
   `;
 
   modal.classList.remove('hidden');
@@ -499,40 +1046,84 @@ function closeModal() {
   document.getElementById('itemModal').classList.add('hidden');
 }
 
-// ==================== SOURCES VIEW ====================
+// ==================== TAB 4: SOURCES & SYNC LOG ====================
 function renderSources() {
   const grid = document.getElementById('sourcesGrid');
-  const sources = state.catalog.meta.communitySources || [];
-  grid.innerHTML = sources
-    .map(
-      (s) => `
+  grid.innerHTML = (state.catalog.meta.communitySources || [])
+    .map((s) => `
       <a class="source-item" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">
         <strong>${esc(s.name)}</strong>
+        <span class="src-role">${esc(s.role || '')}</span>
         <span>${esc(s.url)}</span>
       </a>
-    `
-    )
+    `)
+    .join('');
+
+  document.getElementById('undocumentedList').innerHTML = (state.catalog.meta.undocumentedNotes || [])
+    .map((n) => `<li>${esc(n)}</li>`)
+    .join('');
+
+  const logBox = document.getElementById('syncLogContainer');
+  if (!state.syncLog.length) {
+    logBox.textContent = 'Noch kein Sync-Protokoll vorhanden.';
+    return;
+  }
+  logBox.innerHTML = state.syncLog
+    .slice(0, 5)
+    .map((entry) => `
+      <div class="sync-entry">
+        <strong>${esc(entry.timestamp)}</strong> · Quelle: ${esc(entry.source)} (${esc(entry.mode)})<br/>
+        Stand: ${entry.counts.weapons} Waffen · ${entry.counts.armors} Rüstungen · ${entry.counts.monsters} Monster · ${entry.counts.skills} Skills
+      </div>
+    `)
     .join('');
 }
 
 // ==================== TAB SWITCHING ====================
 function switchTab(tabName) {
   state.tab = tabName;
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === tabName);
-  });
-  document.querySelectorAll('.view').forEach((v) => {
-    v.classList.toggle('active', v.id === `view-${tabName}`);
-  });
+  document.querySelectorAll('.tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tabName));
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tabName}`));
   if (tabName === 'catalog') {
     populateCatalogFilters();
     renderCatalog();
+  } else if (tabName === 'optimizer' && !state.optLastResults.length) {
+    runOptimizerUI();
   }
 }
 
-// ==================== INIT & EVENTS ====================
+// ==================== DELEGATED CARD ACTIONS ====================
+function handleCardGridClick(e) {
+  const fav = e.target.closest('[data-fav-id]');
+  if (fav) {
+    const id = fav.dataset.favId;
+    if (state.favs.has(id)) state.favs.delete(id);
+    else state.favs.add(id);
+    saveFavs();
+    renderBuilds();
+    return;
+  }
+  const analyze = e.target.closest('[data-analyze-key]');
+  if (analyze) {
+    openDamageModal(analyze.dataset.analyzeKey);
+    return;
+  }
+  const cmp = e.target.closest('[data-compare-key]');
+  if (cmp) {
+    toggleCompare(cmp.dataset.compareKey);
+    return;
+  }
+  const share = e.target.closest('[data-share-key]');
+  if (share) {
+    shareBuild(share.dataset.shareKey);
+    return;
+  }
+  const tile = e.target.closest('[data-inspect-id]');
+  if (tile) openInspectModal(tile.dataset.inspectType, tile.dataset.inspectId);
+}
+
+// ==================== EVENTS & INIT ====================
 function bindEvents() {
-  // Body type toggle (Typ A / Typ B)
   document.querySelectorAll('[data-body]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.bodyType = btn.dataset.body;
@@ -540,18 +1131,20 @@ function bindEvents() {
       syncHeaderControls();
       renderBuilds();
       if (state.tab === 'catalog') renderCatalog();
+      if (state.tab === 'optimizer' && state.optLastResults.length) runOptimizerUI();
     });
   });
 
-  // Language toggle (DE / DE+EN / EN)
   document.querySelectorAll('[data-lang]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.lang = btn.dataset.lang;
       localStorage.setItem('mhn_lang', state.lang);
       syncHeaderControls();
       renderWeaponCategoryStrip();
+      renderModeFilterStrip();
       renderElementFilterStrip();
       renderBuilds();
+      initOptimizerControls();
       if (state.tab === 'catalog') {
         populateCatalogFilters();
         renderCatalog();
@@ -559,7 +1152,6 @@ function bindEvents() {
     });
   });
 
-  // Favorites filter toggle
   document.getElementById('favToggleBtn').addEventListener('click', () => {
     state.onlyFavs = !state.onlyFavs;
     syncHeaderControls();
@@ -567,12 +1159,8 @@ function bindEvents() {
     renderBuilds();
   });
 
-  // Main tabs
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-  });
+  document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
 
-  // Weapon category chips
   document.getElementById('weaponCategoryStrip').addEventListener('click', (e) => {
     const chip = e.target.closest('[data-cat]');
     if (!chip) return;
@@ -581,7 +1169,14 @@ function bindEvents() {
     renderBuilds();
   });
 
-  // Element filter chips
+  document.getElementById('modeFilterStrip').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-mode]');
+    if (!chip) return;
+    state.modeFilter = chip.dataset.mode;
+    renderModeFilterStrip();
+    renderBuilds();
+  });
+
   document.getElementById('elementFilterStrip').addEventListener('click', (e) => {
     const chip = e.target.closest('[data-el]');
     if (!chip) return;
@@ -590,7 +1185,6 @@ function bindEvents() {
     renderBuilds();
   });
 
-  // Build search
   const buildSearch = document.getElementById('buildSearch');
   const clearBtn = document.getElementById('clearBuildSearch');
   buildSearch.addEventListener('input', () => {
@@ -605,21 +1199,70 @@ function bindEvents() {
     renderBuilds();
   });
 
-  // Build cards delegated clicks (favorite + inspect tile)
-  document.getElementById('buildsGrid').addEventListener('click', (e) => {
-    const fav = e.target.closest('[data-fav-id]');
-    if (fav) {
-      const id = fav.dataset.favId;
-      if (state.favs.has(id)) state.favs.delete(id);
-      else state.favs.add(id);
-      saveFavs();
-      renderBuilds();
-      return;
+  document.getElementById('buildSortSelect').addEventListener('change', (e) => {
+    state.buildSort = e.target.value;
+    renderBuilds();
+  });
+
+  document.getElementById('buildsGrid').addEventListener('click', handleCardGridClick);
+  document.getElementById('optimizerResults').addEventListener('click', handleCardGridClick);
+
+  // Optimizer controls
+  document.getElementById('optCategory').addEventListener('change', (e) => {
+    state.optCategory = e.target.value;
+    populateOptimizerWeapons();
+    runOptimizerUI();
+  });
+  document.getElementById('optMonster').addEventListener('change', (e) => {
+    state.optMonster = e.target.value;
+    populateOptimizerWeapons();
+    runOptimizerUI();
+  });
+  document.getElementById('optWeapon').addEventListener('change', (e) => {
+    state.optWeapon = e.target.value;
+    updateOptimizerHints();
+    runOptimizerUI();
+  });
+  document.getElementById('optMode').addEventListener('change', (e) => {
+    state.optMode = e.target.value;
+    const m = OPTIMIZATION_MODES[state.optMode];
+    if (m) {
+      state.optWeaponGrade = m.defaultWeaponGrade;
+      state.optArmorGrade = m.defaultArmorGrade;
+      state.optDriftMode = m.autoDriftsmelt ? 'auto' : 'none';
+      document.getElementById('optWeaponGrade').value = String(state.optWeaponGrade);
+      document.getElementById('optArmorGrade').value = String(state.optArmorGrade);
+      document.getElementById('optDriftMode').value = state.optDriftMode;
+      document.getElementById('optCustomDriftsWrap').classList.add('hidden');
     }
-    const tile = e.target.closest('[data-inspect-id]');
-    if (tile) {
-      openInspectModal(tile.dataset.inspectType, tile.dataset.inspectId);
-    }
+    updateOptimizerHints();
+    runOptimizerUI();
+  });
+  document.getElementById('optWeaponGrade').addEventListener('change', (e) => {
+    state.optWeaponGrade = Number(e.target.value);
+    runOptimizerUI();
+  });
+  document.getElementById('optArmorGrade').addEventListener('change', (e) => {
+    state.optArmorGrade = Number(e.target.value);
+    runOptimizerUI();
+  });
+  document.getElementById('optDriftMode').addEventListener('change', (e) => {
+    state.optDriftMode = e.target.value;
+    document.getElementById('optCustomDriftsWrap').classList.toggle('hidden', state.optDriftMode !== 'custom');
+    runOptimizerUI();
+  });
+  document.getElementById('runOptimizerBtn').addEventListener('click', runOptimizerUI);
+
+  // Compare tray actions
+  document.getElementById('compareTrayItems').addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-remove-compare]');
+    if (rm) toggleCompare(rm.dataset.removeCompare);
+  });
+  document.getElementById('openCompareBtn').addEventListener('click', openCompareModal);
+  document.getElementById('clearCompareBtn').addEventListener('click', () => {
+    state.compareList = [];
+    renderCompareTray();
+    renderBuilds();
   });
 
   // Catalog controls
@@ -635,68 +1278,43 @@ function bindEvents() {
       renderCatalog();
     });
   });
-
-  document.getElementById('catalogSearch').addEventListener('input', (e) => {
-    state.catalogQuery = e.target.value;
-    state.catalogLimit = 60;
-    renderCatalog();
-  });
-
-  document.getElementById('catalogSubFilter').addEventListener('change', (e) => {
-    state.catalogSub = e.target.value;
-    state.catalogLimit = 60;
-    renderCatalog();
-  });
-
-  document.getElementById('catalogMonsterFilter').addEventListener('change', (e) => {
-    state.catalogMonster = e.target.value;
-    state.catalogLimit = 60;
-    renderCatalog();
-  });
-
-  document.getElementById('catalogElementFilter').addEventListener('change', (e) => {
-    state.catalogElement = e.target.value;
-    state.catalogLimit = 60;
-    renderCatalog();
-  });
-
-  document.getElementById('loadMoreCatalog').addEventListener('click', () => {
-    state.catalogLimit += 60;
-    renderCatalog();
-  });
-
+  document.getElementById('catalogSearch').addEventListener('input', (e) => { state.catalogQuery = e.target.value; state.catalogLimit = 60; renderCatalog(); });
+  document.getElementById('catalogSubFilter').addEventListener('change', (e) => { state.catalogSub = e.target.value; state.catalogLimit = 60; renderCatalog(); });
+  document.getElementById('catalogMonsterFilter').addEventListener('change', (e) => { state.catalogMonster = e.target.value; state.catalogLimit = 60; renderCatalog(); });
+  document.getElementById('catalogElementFilter').addEventListener('change', (e) => { state.catalogElement = e.target.value; state.catalogLimit = 60; renderCatalog(); });
+  document.getElementById('loadMoreCatalog').addEventListener('click', () => { state.catalogLimit += 60; renderCatalog(); });
   document.getElementById('catalogGrid').addEventListener('click', (e) => {
     const tile = e.target.closest('[data-inspect-id]');
     if (tile) openInspectModal(tile.dataset.inspectType, tile.dataset.inspectId);
   });
 
-  // Modal close & filter jump
+  // Modal actions
   document.getElementById('itemModal').addEventListener('click', (e) => {
-    if (e.target.closest('[data-close-modal]')) {
+    if (e.target.closest('[data-close-modal]')) { closeModal(); return; }
+    const optW = e.target.closest('[data-optimize-weapon]');
+    if (optW) {
+      const wid = optW.dataset.optimizeWeapon;
+      const w = state.catalog.weapons[wid];
       closeModal();
+      state.optCategory = w.category;
+      state.optWeapon = wid;
+      document.getElementById('optCategory').value = w.category;
+      populateOptimizerWeapons();
+      switchTab('optimizer');
+      runOptimizerUI();
       return;
     }
-    const jump = e.target.closest('[data-filter-item-name]');
-    if (jump) {
-      const term = jump.dataset.filterItemName;
-      closeModal();
-      state.weaponCategory = 'ALL';
-      state.elementFilter = 'ALL';
-      state.onlyFavs = false;
-      state.buildQuery = term;
-      document.getElementById('buildSearch').value = term;
-      document.getElementById('clearBuildSearch').classList.remove('hidden');
-      syncHeaderControls();
-      renderWeaponCategoryStrip();
-      renderElementFilterStrip();
-      switchTab('builds');
-      renderBuilds();
+    const ownBtn = e.target.closest('[data-toggle-owned]');
+    if (ownBtn) {
+      const aid = ownBtn.dataset.toggleOwned;
+      if (state.ownedArmors.has(aid)) state.ownedArmors.delete(aid);
+      else state.ownedArmors.add(aid);
+      saveOwnedArmors();
+      openInspectModal('armor', aid);
+      if (state.tab === 'catalog') renderCatalog();
     }
   });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeModal();
-  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 }
 
 async function init() {
@@ -704,31 +1322,35 @@ async function init() {
   bindEvents();
 
   try {
-    const [catalogRes, buildsRes] = await Promise.all([
+    const [catalogRes, buildsRes, logRes] = await Promise.all([
       fetch('./data/mhn-catalog.json'),
       fetch('./data/meta-builds.json'),
+      fetch('./data/sync-log.json').catch(() => null),
     ]);
     state.catalog = await catalogRes.json();
     state.builds = await buildsRes.json();
+    state.syncLog = logRes && logRes.ok ? await logRes.json() : [];
 
     const meta = state.catalog.meta;
     document.getElementById('dataStamp').textContent =
-      `Offiziell (${meta.updatedAt}) · ${meta.weaponCount} Waffen · ${meta.armorCount} Rüstungen`;
+      `Offiziell (${meta.updatedAt}) · ${meta.weaponCount} Waffen · ${meta.armorCount} Rüstungen · Optimizer`;
     document.getElementById('tabBuildsCount').textContent = state.builds.length;
     document.getElementById('tabCatalogCount').textContent = (meta.weaponCount + meta.armorCount).toLocaleString('de-DE');
     document.getElementById('countWeapons').textContent = meta.weaponCount;
     document.getElementById('countArmors').textContent = meta.armorCount;
 
     renderWeaponCategoryStrip();
+    renderModeFilterStrip();
     renderElementFilterStrip();
     renderBuilds();
+    initOptimizerControls();
     renderSources();
+    checkSharedBuildHash();
   } catch (err) {
     document.getElementById('buildsGrid').innerHTML = `
       <div class="empty-state">
         <strong>Fehler beim Laden der Daten</strong>
         <p>${esc(err.message)}</p>
-        <p>Starte die App über einen lokalen Webserver (z. B. <code>python3 -m http.server 8080</code>).</p>
       </div>
     `;
   }
