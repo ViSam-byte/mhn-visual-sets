@@ -1,0 +1,4 @@
+# Local persistent resumable B&B open-node heaps (148 MB total; regenerate or resume via `node scripts/resume_builds.mjs`)
+data/checkpoints/*.json
+data/checkpoints/*.tmp.*
+.DS_Store

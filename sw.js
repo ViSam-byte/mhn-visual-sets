@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mhn-visual-sets-v5';
+const CACHE_NAME = 'mhn-visual-sets-v6';
 const APP_ASSETS = [
   './',
   './index.html',
@@ -8,13 +8,15 @@ const APP_ASSETS = [
   './js/optimizer.js',
   './js/optimizer.worker.js',
   './js/verification.js',
+  './js/checkpoint.js',
   './manifest.json',
   './icons/icon-192.svg',
   './icons/icon-512.svg',
   './data/meta-builds.json',
   './data/mhn-catalog.json',
   './data/sync-log.json',
-  './data/phase4-audit-report.json'
+  './data/phase5-audit-report.json',
+  './data/checkpoint-index.json'
 ];
 
 self.addEventListener('install', (event) => {

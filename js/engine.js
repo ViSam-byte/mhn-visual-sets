@@ -300,14 +300,15 @@ export function getSkillEffect(catalog, skillId, level) {
  * Used both by full build evaluation and by mathematically admissible Branch-and-Bound upper bounds.
  */
 export function buildSkillAggregateFromMap(catalog, rawTotals, meta = {}) {
+  const isFast = Boolean(meta.fast);
   const levels = {};
-  const list = [];
+  const list = isFast ? null : [];
   for (const [id, rawLvl] of Object.entries(rawTotals)) {
     if (!rawLvl || rawLvl <= 0) continue;
     const maxLvl = catalog.skills?.[id]?.maxLevel || 5;
     const capped = Math.min(rawLvl, maxLvl);
     levels[id] = capped;
-    list.push({ id, level: capped, rawLevel: rawLvl, maxLevel: maxLvl });
+    if (!isFast) list.push({ id, level: capped, rawLevel: rawLvl, maxLevel: maxLvl });
   }
 
   const inactiveSecrets = [];
@@ -324,33 +325,35 @@ export function buildSkillAggregateFromMap(catalog, rawTotals, meta = {}) {
   }
 
   const blockedSkills = [];
-  if ((levels.NERGIGANTE_GREED || 0) >= 1) {
-    for (const spSk of ['FIGHTING_SPIRIT', 'SPECIAL_BOOST', 'SP_MOVE_BOOST_SECRET', 'SP_OVERDRIVE', 'PART_BREAK_SPECIAL_BOOST']) {
-      if ((levels[spSk] || 0) > 0) {
-        blockedSkills.push({
-          skillId: spSk,
-          blockedBy: 'NERGIGANTE_GREED',
-          reasonDe: 'Deaktiviert durch Nergigante-Habsucht (Spezialleiste lädt nicht durch Angriffe)',
-        });
+  if (!meta.ignoreConflicts) {
+    if ((levels.NERGIGANTE_GREED || 0) >= 1) {
+      for (const spSk of ['FIGHTING_SPIRIT', 'SPECIAL_BOOST', 'SP_MOVE_BOOST_SECRET', 'SP_OVERDRIVE', 'PART_BREAK_SPECIAL_BOOST']) {
+        if ((levels[spSk] || 0) > 0) {
+          blockedSkills.push({
+            skillId: spSk,
+            blockedBy: 'NERGIGANTE_GREED',
+            reasonDe: 'Deaktiviert durch Nergigante-Habsucht (Spezialleiste lädt nicht durch Angriffe)',
+          });
+        }
       }
     }
-  }
-  if ((levels.DISABLE_PERFECT_EVADE || 0) >= 1) {
-    for (const evSk of ['PERFECT_EVADE_ATTACK_BOOST', 'BURST_DODGER', 'EVASIVE_RELOAD', 'AUTO_JUST_DODGE', 'PERFECT_EVADE_SP_CHARGE']) {
-      if ((levels[evSk] || 0) > 0) {
-        blockedSkills.push({
-          skillId: evSk,
-          blockedBy: 'DISABLE_PERFECT_EVADE',
-          reasonDe: 'Deaktiviert durch Waghalsig (Perfektes Ausweichen deaktiviert)',
-        });
+    if ((levels.DISABLE_PERFECT_EVADE || 0) >= 1) {
+      for (const evSk of ['PERFECT_EVADE_ATTACK_BOOST', 'BURST_DODGER', 'EVASIVE_RELOAD', 'AUTO_JUST_DODGE', 'PERFECT_EVADE_SP_CHARGE']) {
+        if ((levels[evSk] || 0) > 0) {
+          blockedSkills.push({
+            skillId: evSk,
+            blockedBy: 'DISABLE_PERFECT_EVADE',
+            reasonDe: 'Deaktiviert durch Waghalsig (Perfektes Ausweichen deaktiviert)',
+          });
+        }
       }
     }
   }
 
-  list.sort((a, b) => b.level - a.level || a.id.localeCompare(b.id));
+  if (!isFast) list.sort((a, b) => b.level - a.level || a.id.localeCompare(b.id));
   return {
     levels,
-    list,
+    list: list || [],
     totalDriftSlots: meta.totalDriftSlots ?? 0,
     appliedDriftsmelts: meta.appliedDriftsmelts ?? [],
     totalDefense: meta.totalDefense ?? 0,
@@ -747,7 +750,10 @@ function computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specIn
     }
   }
 
-  // Optional Upper-Bound Override: allows B&B admissible relaxation to test extreme affinity endpoint
+  // Optional Upper-Bound Override / Admissible Positive-Affinity Cap
+  if (cond._overrideAffinity === undefined && cond._maxAffinityCap !== undefined && !activeLvl('BRUTAL_STRIKE')) {
+    affinity = Math.min(affinity, cond._maxAffinityCap);
+  }
   const clampedAffinity = cond._overrideAffinity !== undefined
     ? Math.max(-100, Math.min(100, cond._overrideAffinity))
     : Math.max(-100, Math.min(100, affinity));
@@ -1110,6 +1116,7 @@ export function evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, config
       statusProcs: 2,
       groupHunt: Boolean(config.customConditions?.groupHunt),
       _overrideAffinity: config._overrideAffinity,
+      _maxAffinityCap: config._maxAffinityCap,
     });
     maxRes = maxFullHp;
     if ((L.HEROICS || 0) > 0) {
@@ -1124,6 +1131,7 @@ export function evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, config
         statusProcs: 2,
         groupHunt: Boolean(config.customConditions?.groupHunt),
         _overrideAffinity: config._overrideAffinity,
+        _maxAffinityCap: config._maxAffinityCap,
       });
       if (maxLowHp.totalDamage > maxFullHp.totalDamage) maxRes = maxLowHp;
     }
@@ -1144,6 +1152,7 @@ export function evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, config
       statusProcs: 1,
       groupHunt: Boolean(config.customConditions?.groupHunt),
       _overrideAffinity: config._overrideAffinity,
+      _maxAffinityCap: config._maxAffinityCap,
     });
   }
   if (!maxRes) maxRes = realRes;
@@ -1163,6 +1172,7 @@ export function evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, config
       statusProcs: c.statusProcs,
       groupHunt: Boolean(c.groupHunt),
       _overrideAffinity: config._overrideAffinity,
+      _maxAffinityCap: config._maxAffinityCap,
     });
   }
 

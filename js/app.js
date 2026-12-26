@@ -14,6 +14,10 @@ import {
   TERMINATION_REASONS,
   assessBuildVerification,
 } from './verification.js';
+import {
+  computeConfigHash,
+  validateCheckpoint,
+} from './checkpoint.js';
 
 const SLOT_LABELS = {
   WEAPON: { de: 'Waffe', en: 'Weapon' },
@@ -79,6 +83,8 @@ const state = {
   optWorker: null,
   optRunSeq: 0,
   optInterimResults: null,
+  optCheckpoint: null,
+  optRunning: false,
   // Compare tray (up to 3 build snapshots)
   compareList: [],
   // Catalog filters
@@ -263,10 +269,10 @@ function renderBuildCard(b, opts = {}) {
   const certaintyText = state.lang === 'en'
     ? (b.certaintyStatementEn || (isOptimal
         ? 'Mathematically optimal within the documented search space and calculation conditions.'
-        : 'Best result found so far – optimality not proven.'))
+        : 'Best result found so far – optimality not yet proven.'))
     : (b.certaintyStatementDe || (isOptimal
         ? 'Mathematisch optimal innerhalb des dokumentierten Suchraums und der verwendeten Berechnungsbedingungen.'
-        : 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.'));
+        : 'Bestes bisher gefundenes Ergebnis – Optimalität noch nicht nachgewiesen.'));
 
   const hasExtVal = Boolean(b.validationFlags?.externallyValidated);
   const metaStatus = b.metaEvidence?.status || 'NICHT_NACHGEWIESEN';
@@ -474,6 +480,60 @@ function matchesBuildQuery(build, q) {
   return parts.join(' ').toLowerCase().includes(q);
 }
 
+function computeGlobalBuildStats(builds) {
+  const counts = {};
+  for (const st of VALID_VERIFICATION_STATUSES) counts[st] = 0;
+  const gaps = [];
+  let totalComputeMs = 0;
+  let resumedCount = 0;
+  let completedCount = 0;
+  let extValCount = 0;
+  let commConfCount = 0;
+
+  for (const b of builds) {
+    const st = VALID_VERIFICATION_STATUSES.includes(b.verificationStatus) ? b.verificationStatus : 'NICHT_GEPRUEFT';
+    counts[st]++;
+    if (typeof b.optimalityGapPct === 'number') gaps.push(b.optimalityGapPct);
+    totalComputeMs += b.searchDurationMs || b.searchMeta?.cumulativeDurationMs || b.searchMeta?.elapsedMs || 0;
+    if ((b.resumeCount || b.searchMeta?.resumeCount || 0) > 0) resumedCount++;
+    if (b.searchCompleted) completedCount++;
+    if (b.validationFlags?.externallyValidated) extValCount++;
+    if (b.validationFlags?.communityConfirmed) commConfCount++;
+  }
+
+  gaps.sort((a, b) => a - b);
+  const avgGap = gaps.length ? Math.round((gaps.reduce((a, b) => a + b, 0) / gaps.length) * 100) / 100 : null;
+  const medianGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : null;
+  return {
+    total: builds.length,
+    counts,
+    extValCount,
+    commConfCount,
+    completedCount,
+    resumedCount,
+    totalComputeMs,
+    minGap: gaps[0] ?? null,
+    medianGap,
+    avgGap,
+    maxGap: gaps[gaps.length - 1] ?? null,
+  };
+}
+
+function renderGlobalSummaryBar() {
+  const bar = document.getElementById('buildsGlobalSummary');
+  if (!bar || !state.builds.length) return;
+  const s = computeGlobalBuildStats(state.builds);
+  bar.innerHTML = `
+    <span><strong>${s.total}</strong> Builds gesamt</span>
+    <span class="stat-pill-ok">✓ Optimal (0,00 %): <strong>${s.counts.RECHNERISCH_OPTIMAL}</strong></span>
+    <span class="stat-pill-partial">◐ Teilweise geprüft: <strong>${s.counts.TEILWEISE_GEPRUEFT}</strong></span>
+    <span>✓ Geprüft: <strong>${s.counts.RECHNERISCH_GEPRUEFT}</strong></span>
+    <span>Extern / Community: <strong>${s.extValCount} / ${s.commConfCount}</strong></span>
+    <span>Lücke: Ø <strong>${s.avgGap != null ? `${s.avgGap.toFixed(2)} %` : '—'}</strong> · Median <strong>${s.medianGap != null ? `${s.medianGap.toFixed(2)} %` : '—'}</strong></span>
+    <span>Fortgesetzt: <strong>${s.resumedCount}</strong> · Rechenzeit: <strong>${(s.totalComputeMs / 1000).toFixed(1)} s</strong></span>
+  `;
+}
+
 function renderBuilds() {
   const grid = document.getElementById('buildsGrid');
   const q = state.buildQuery.trim().toLowerCase();
@@ -628,12 +688,12 @@ function renderOptimizerResults(top3, sm, ctx) {
           ${gapBadge}
         </div>
         <p>
-          <strong>Aussage:</strong> ${esc(sm.isProvablyOptimal && sm.searchCompleted ? 'Mathematisch optimal innerhalb des dokumentierten Suchraums und der verwendeten Berechnungsbedingungen.' : 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.')}<br/>
+          <strong>Aussage:</strong> ${esc(sm.isProvablyOptimal && sm.searchCompleted ? 'Mathematisch optimal innerhalb des dokumentierten Suchraums und der verwendeten Berechnungsbedingungen.' : 'Bestes bisher gefundenes Ergebnis – Optimalität noch nicht nachgewiesen.')}<br/>
           <strong>Verfahren:</strong> ${esc(sm.strategy)} · <strong>Abbruchgrund:</strong> ${esc(sm.terminationReason || (sm.isProvablyOptimal ? 'PROVEN_OPTIMAL' : 'TIME_LIMIT'))}<br/>
           <strong>Roh-Suchraum:</strong> ${fmtNum(sm.rawSpace)} → <strong>Verlustfreier Pareto-Raum:</strong> ${fmtNum(sm.paretoSpace)} →
-          <strong>Bewertet:</strong> ${fmtNum(sm.evaluatedCount)} · <strong>Verlustfrei verworfen (B&amp;B):</strong> ${fmtNum(sm.prunedByBoundCount || 0)}<br/>
+          <strong>Bewertet:</strong> ${fmtNum(sm.evaluatedCount)} · <strong>Verlustfrei verworfen (B&amp;B):</strong> ${fmtNum(sm.prunedByBoundCount || 0)} · <strong>Offene Knoten:</strong> ${fmtNum(sm.openNodeCount ?? 0)}<br/>
           <strong>Untere Schranke (LB):</strong> ${fmtNum(sm.lowerBound)} · <strong>Obere Schranke (UB):</strong> ${sm.upperBound != null ? fmtNum(sm.upperBound) : '—'} ·
-          <strong>Optimalitätslücke:</strong> ${gapText} · <strong>Zeit:</strong> ${sm.elapsedMs} ms
+          <strong>Optimalitätslücke:</strong> ${gapText} · <strong>Kum. Rechenzeit:</strong> ${fmtNum(sm.cumulativeDurationMs ?? sm.elapsedMs)} ms · <strong>Fortsetzungen:</strong> ${sm.resumeCount ?? 0}
           ${ctx.useCustomCond ? ' · <strong>Modus 3 aktiv</strong>' : ''}
         </p>
       </div>`
@@ -697,9 +757,36 @@ function ensureOptimizerWorker() {
   return state.optWorker;
 }
 
-function runOptimizerUI() {
-  if (!state.optWeapon) return;
+function saveBrowserCheckpoint(cp) {
+  state.optCheckpoint = cp || null;
+  if (!cp) {
+    try { localStorage.removeItem('mhn_opt_checkpoint_v5'); } catch {}
+    return;
+  }
+  try {
+    const serialized = JSON.stringify(cp);
+    // Avoid exceeding localStorage 5MB quota on very large open heaps (still kept in-memory for session resume!)
+    if (serialized.length < 2_200_000) {
+      localStorage.setItem('mhn_opt_checkpoint_v5', serialized);
+    }
+  } catch {
+    // Quota exceeded: in-memory state.optCheckpoint remains fully resumable!
+  }
+}
 
+function loadBrowserCheckpoint() {
+  if (state.optCheckpoint) return state.optCheckpoint;
+  try {
+    const raw = localStorage.getItem('mhn_opt_checkpoint_v5');
+    if (raw) {
+      state.optCheckpoint = JSON.parse(raw);
+      return state.optCheckpoint;
+    }
+  } catch {}
+  return null;
+}
+
+function buildCurrentOptimizerCtx() {
   const requiredSkills = {};
   document.querySelectorAll('#optComfortChecks input:checked').forEach((cb) => {
     const [id, lvl] = cb.value.split(':');
@@ -729,10 +816,10 @@ function runOptimizerUI() {
     : null;
 
   const budget = document.getElementById('optSearchBudget')?.value || 'deep';
-  const maxBnbNodes = budget === 'fast' ? 1200 : budget === 'exact' ? 80000 : 12000;
-  const maxBnbMs = budget === 'fast' ? 450 : budget === 'exact' ? 8000 : 2000;
+  const maxBnbNodes = budget === 'fast' ? 4000 : budget === 'exact' ? 120_000 : 20_000;
+  const maxBnbMs = budget === 'fast' ? 800 : budget === 'exact' ? 10_000 : 2500;
 
-  const ctx = {
+  return {
     weaponId: state.optWeapon,
     mode: state.optMode,
     weaponGrade: Number(state.optWeaponGrade),
@@ -750,42 +837,104 @@ function runOptimizerUI() {
     maxBnbNodes,
     maxBnbMs,
   };
+}
+
+function updateResumeButtonVisibility() {
+  const btn = document.getElementById('resumeOptimizerBtn');
+  if (!btn || !state.catalog || !state.optWeapon) return;
+  const cp = loadBrowserCheckpoint();
+  if (!cp || cp.searchCompleted || !cp.openNodeCount) {
+    btn.classList.add('hidden');
+    return;
+  }
+  const ctx = buildCurrentOptimizerCtx();
+  const w = state.catalog.weapons?.[ctx.weaponId];
+  const req = { ...ctx.requiredSkills };
+  if (w && (w.category === 'LIGHT_BOWGUN' || w.category === 'HEAVY_BOWGUN') && ctx.mode !== 'MAX_DPS') {
+    const reqRec = w.spec?.reqRecoil ?? 0;
+    const reqRel = w.spec?.reqReload ?? 0;
+    if (reqRec > 0 && !req.RECOIL_DOWN) req.RECOIL_DOWN = Math.min(reqRec, ctx.armorGrade <= 6 ? 2 : reqRec);
+    if (reqRel > 0 && !req.RELOAD_SPEED) req.RELOAD_SPEED = Math.min(reqRel, ctx.armorGrade <= 6 ? 2 : reqRel);
+  }
+  const hash = computeConfigHash({ ...ctx, requiredSkills: req });
+  const check = validateCheckpoint(cp, {
+    weaponId: ctx.weaponId,
+    mode: ctx.mode,
+    catalogVersion: state.catalog.meta?.updatedAt || null,
+    configHash: hash,
+  });
+  if (check.valid) {
+    btn.classList.remove('hidden');
+    btn.textContent = `▶ Suche fortsetzen (${fmtNum(cp.openNodeCount)} offene Knoten · Lücke ≤ ${cp.optimalityGapPct != null ? cp.optimalityGapPct.toFixed(2) : '?'} %)`;
+  } else {
+    btn.classList.add('hidden');
+  }
+}
+
+function runOptimizerUI(useResume = false) {
+  if (!state.optWeapon) return;
+
+  const ctx = buildCurrentOptimizerCtx();
+  const existingCp = useResume ? loadBrowserCheckpoint() : null;
+  if (existingCp) ctx.resumeCheckpoint = existingCp;
 
   const progressBox = document.getElementById('optProgressBox');
   const progressText = document.getElementById('optProgressText');
-  const progressFill = document.getElementById('optProgressFill');
+  const progressSub = document.getElementById('optProgressSub');
 
   const worker = ensureOptimizerWorker();
   if (!worker) {
-    // Fallback synchronous execution
     const top3 = optimizeBuilds(state.catalog, ctx);
+    if (top3.checkpoint) saveBrowserCheckpoint(top3.checkpoint);
     renderOptimizerResults(top3, top3.searchMeta, ctx);
+    updateResumeButtonVisibility();
     return;
   }
 
   const runId = ++state.optRunSeq;
   state.optInterimResults = null;
+  state.optRunning = true;
   progressBox.classList.remove('hidden');
-  progressText.textContent = 'Starte verlustfreie Pareto-Dominanz & Branch-and-Bound Suche…';
-  progressFill.style.width = '18%';
+  progressText.textContent = useResume
+    ? `Setze gespeicherten Checkpoint fort (${fmtNum(existingCp?.openNodeCount || 0)} offene Knoten)…`
+    : 'Starte verlustfreie Pareto-Dominanz & Best-First Branch-and-Bound Suche…';
+  if (progressSub) {
+    progressSub.textContent = 'Hinweis: Kein künstlicher Fortschritts-Prozentwert ohne definierten Nenner — angezeigt werden echte Suchknoten und mathematische Schranken.';
+  }
 
   worker.onmessage = (ev) => {
     const msg = ev.data;
     if (!msg || msg.runId !== state.optRunSeq) return;
     if (msg.type === 'PROGRESS') {
       const p = msg.progress;
-      const pct = Math.min(94, Math.max(20, Math.round((p.elapsedMs / maxBnbMs) * 100)));
-      progressFill.style.width = `${pct}%`;
+      if (msg.checkpoint) saveBrowserCheckpoint(msg.checkpoint);
       if (p.phase === 'warm_start' && p.interimTop3?.length) {
         state.optInterimResults = { top3: p.interimTop3, ctx };
-        progressText.textContent = `Zwischenergebnis (LB ${fmtNum(p.lowerBound)}) bereit · verfeinere Schranke (B&B)…`;
+        progressText.textContent = `Zwischenergebnis (LB ${fmtNum(p.lowerBound)}) bereit · verfeinere mathematische Schranken (B&B)…`;
       } else {
-        progressText.textContent = `B&B aktiv: ${fmtNum(p.evaluatedCount)} bewertet · ${fmtNum(p.prunedByBoundCount)} verworfen · LB ${fmtNum(p.lowerBound)} / UB ${fmtNum(p.upperBound)} (Lücke ≤ ${p.optimalityGapPct}%)`;
+        const gapStr = typeof p.optimalityGapPct === 'number' ? `≤ ${p.optimalityGapPct.toFixed(2)} %` : 'offen';
+        progressText.textContent = `B&B aktiv: ${fmtNum(p.evaluatedCount)} bewertet · ${fmtNum(p.prunedByBoundCount)} verworfen · ${fmtNum(p.openNodeCount ?? 0)} offene Knoten · LB ${fmtNum(p.lowerBound)} / UB ${p.upperBound != null ? fmtNum(p.upperBound) : '—'} (Lücke ${gapStr})`;
+        if (progressSub) {
+          progressSub.textContent = `Kumulative Rechenzeit: ${((p.cumulativeDurationMs || p.elapsedMs || 0) / 1000).toFixed(2)} s · Fortsetzungen: ${p.resumeCount || 0}`;
+        }
       }
-    } else if (msg.type === 'DONE') {
+    } else if (msg.type === 'PAUSED') {
+      state.optRunning = false;
       progressBox.classList.add('hidden');
+      if (msg.checkpoint) saveBrowserCheckpoint(msg.checkpoint);
+      if (msg.results?.length) {
+        renderOptimizerResults(msg.results, msg.searchMeta, ctx);
+      }
+      updateResumeButtonVisibility();
+      showToast('Suche pausiert – Checkpoint verlustfrei gespeichert.');
+    } else if (msg.type === 'DONE') {
+      state.optRunning = false;
+      progressBox.classList.add('hidden');
+      if (msg.checkpoint) saveBrowserCheckpoint(msg.checkpoint);
       renderOptimizerResults(msg.results, msg.searchMeta, ctx);
+      updateResumeButtonVisibility();
     } else if (msg.type === 'ERROR') {
+      state.optRunning = false;
       progressBox.classList.add('hidden');
       showToast('Optimizer-Fehler: ' + msg.error);
     }
@@ -907,20 +1056,23 @@ function openDamageModal(buildKey) {
     <div class="info-box" style="margin-top:14px">
       <h3>Verifikation, Suchdiagnostik &amp; Nachweise</h3>
       <div class="verif-banner ${b.isProvablyOptimal ? 'is-optimal' : 'is-partial'}">
-        ${esc(state.lang === 'en' ? (b.certaintyStatementEn || 'Best result found so far – optimality not proven.') : (b.certaintyStatementDe || 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.'))}
+        ${esc(state.lang === 'en' ? (b.certaintyStatementEn || 'Best result found so far – optimality not yet proven.') : (b.certaintyStatementDe || 'Bestes bisher gefundenes Ergebnis – Optimalität noch nicht nachgewiesen.'))}
       </div>
       <div class="verif-grid">
         <div class="verif-card">
-          <h4>A. Berechnungsqualität</h4>
+          <h4>A. Berechnungsqualität &amp; Checkpoint</h4>
           <div><strong>Status:</strong> ${esc(b.verificationStatus || 'NICHT_GEPRUEFT')}</div>
           <div><strong>Verfahren:</strong> ${esc(b.searchStrategy || b.searchMeta?.strategy || 'DIRECT_EVALUATION')}</div>
-          <div><strong>Abgeschlossen:</strong> ${b.searchCompleted ? 'Ja (vollständig)' : 'Nein (begrenzt)'}</div>
+          <div><strong>Abgeschlossen:</strong> ${b.searchCompleted ? 'Ja (vollständig)' : 'Nein (fortsetzbar)'}</div>
           <div><strong>Abbruchgrund:</strong> ${esc(b.terminationReason || b.searchMeta?.terminationReason || '—')}</div>
           <div><strong>Suchraum:</strong> ${b.rawSpace != null ? fmtNum(b.rawSpace) : '—'} → Pareto ${b.paretoSpace != null ? fmtNum(b.paretoSpace) : '—'}</div>
           <div><strong>Bewertet / Verworfen:</strong> ${fmtNum(b.evaluatedCount ?? b.searchMeta?.evaluatedCount ?? 1)} / ${fmtNum(b.prunedByBoundCount ?? b.searchMeta?.prunedByBoundCount ?? 0)}</div>
+          <div><strong>Offene Suchknoten:</strong> ${fmtNum(b.openNodeCount ?? b.searchMeta?.openNodeCount ?? 0)}</div>
           <div><strong>Schranken (LB / UB):</strong> ${b.lowerBound != null ? fmtNum(b.lowerBound) : '—'} / ${b.upperBound != null ? fmtNum(b.upperBound) : '—'}</div>
           <div><strong>Optimalitätslücke:</strong> ${typeof b.optimalityGapPct === 'number' ? `${b.optimalityGapPct.toFixed(2)} %` : 'offen'}</div>
-          <div><strong>Suchdauer:</strong> ${b.searchDurationMs != null ? `${fmtNum(b.searchDurationMs)} ms` : '—'}</div>
+          <div><strong>Kum. Rechenzeit:</strong> ${b.searchDurationMs != null ? `${fmtNum(b.searchDurationMs)} ms` : '—'} · <strong>Fortsetzungen:</strong> ${b.resumeCount ?? b.searchMeta?.resumeCount ?? 0}</div>
+          <div><strong>Letzter Checkpoint:</strong> ${esc((b.lastCheckpointAt || b.searchMeta?.lastCheckpointAt || '—').slice(0, 19).replace('T', ' '))}</div>
+          ${(b.lastResumedAt || b.searchMeta?.lastResumedAt) ? `<div><strong>Zuletzt fortgesetzt:</strong> ${esc((b.lastResumedAt || b.searchMeta?.lastResumedAt).slice(0, 19).replace('T', ' '))}</div>` : ''}
         </div>
         <div class="verif-card">
           <h4>B. Build-Qualität</h4>
@@ -1304,17 +1456,23 @@ function renderSources() {
     .join('');
 
   const auditBox = document.getElementById('phase4AuditSummary');
-  if (auditBox && state.auditReport) {
+  if (auditBox && state.builds.length) {
+    const s = computeGlobalBuildStats(state.builds);
     const r = state.auditReport;
     auditBox.innerHTML = `
-      <div class="sync-entry">
-        <strong>Phase-4 Audit (${esc(r.generatedAt?.slice(0, 10) || '')})</strong> · Engine ${esc(r.engineVersion)} · Optimizer ${esc(r.optimizerVersion)}<br/>
-        Geprüfte Builds: <strong>${r.totalBuildsRecalculated}</strong> ·
-        Rechnerisch optimal (0,00 %): <strong>${r.provablyOptimalCount}</strong> ·
-        Teilweise geprüft: <strong>${r.statusCounts?.TEILWEISE_GEPRUEFT || 0}</strong> ·
-        Korrigierte S+ META Labels: <strong>${r.correctedSPlusMetaCount}</strong><br/>
-        Optimalitätslücke: Min <strong>${r.optimalityGapStats?.minPct ?? '—'} %</strong> · Median <strong>${r.optimalityGapStats?.medianPct ?? '—'} %</strong> · Ø <strong>${r.optimalityGapStats?.avgPct ?? '—'} %</strong> · Max <strong>${r.optimalityGapStats?.maxPct ?? '—'} %</strong>
+      <div class="stats-grid-compact">
+        <div class="stats-tile"><div class="st-label">Builds gesamt</div><div class="st-val">${s.total}</div></div>
+        <div class="stats-tile"><div class="st-label">Rechnerisch optimal (0%)</div><div class="st-val" style="color:var(--green)">${s.counts.RECHNERISCH_OPTIMAL}</div></div>
+        <div class="stats-tile"><div class="st-label">Rechnerisch geprüft</div><div class="st-val">${s.counts.RECHNERISCH_GEPRUEFT}</div></div>
+        <div class="stats-tile"><div class="st-label">Teilweise geprüft</div><div class="st-val" style="color:#fcd34d">${s.counts.TEILWEISE_GEPRUEFT}</div></div>
+        <div class="stats-tile"><div class="st-label">Nicht geprüft / Veraltet</div><div class="st-val">${s.counts.NICHT_GEPRUEFT} / ${s.counts.VERALTET}</div></div>
+        <div class="stats-tile"><div class="st-label">Extern / Community</div><div class="st-val">${s.extValCount} / ${s.commConfCount}</div></div>
+        <div class="stats-tile"><div class="st-label">Ø / Median Lücke</div><div class="st-val">${s.avgGap != null ? `${s.avgGap.toFixed(2)} %` : '—'} / ${s.medianGap != null ? `${s.medianGap.toFixed(2)} %` : '—'}</div></div>
+        <div class="stats-tile"><div class="st-label">Min / Max Lücke</div><div class="st-val">${s.minGap != null ? `${s.minGap.toFixed(2)} %` : '—'} / ${s.maxGap != null ? `${s.maxGap.toFixed(2)} %` : '—'}</div></div>
+        <div class="stats-tile"><div class="st-label">Abgeschlossen / Fortgesetzt</div><div class="st-val">${s.completedCount} / ${s.resumedCount}</div></div>
+        <div class="stats-tile"><div class="st-label">Kumulative Rechenzeit</div><div class="st-val">${(s.totalComputeMs / 1000).toFixed(1)} s</div></div>
       </div>
+      ${r ? `<div class="field-hint" style="margin-top:8px">Live aus <code>data/meta-builds.json</code> berechnet · Engine ${esc(r.engineVersion)} · Optimizer ${esc(r.optimizerVersion)} · Checkpoint-Schema ${esc(r.checkpointSchemaVersion || '5.0.0')}</div>` : ''}
     `;
   }
 
@@ -1515,42 +1673,13 @@ function bindEvents() {
     document.getElementById('optCustomDriftsWrap').classList.toggle('hidden', state.optDriftMode !== 'custom');
     runOptimizerUI();
   });
-  document.getElementById('runOptimizerBtn').addEventListener('click', runOptimizerUI);
+  document.getElementById('runOptimizerBtn').addEventListener('click', () => runOptimizerUI(false));
+  document.getElementById('resumeOptimizerBtn')?.addEventListener('click', () => runOptimizerUI(true));
   document.getElementById('cancelOptimizerBtn')?.addEventListener('click', () => {
-    if (state.optWorker) {
-      state.optWorker.terminate();
-      state.optWorker = null;
-    }
-    state.optRunSeq++;
-    document.getElementById('optProgressBox').classList.add('hidden');
-    if (state.optInterimResults?.top3?.length) {
-      const { top3, ctx } = state.optInterimResults;
-      const mapped = top3.map((e, i) => ({
-        rank: i + 1,
-        weaponId: ctx.weaponId,
-        armorIds: e.armorIds,
-        driftsmelts: e.driftsmelts,
-        objectiveScore: Math.round(e.score),
-        diffRealPct: 0,
-        evaluation: e.evaluation,
-      }));
-      const sm = {
-        strategy: 'PARETO_BNB_CANCELLED',
-        searchCompleted: false,
-        terminationReason: TERMINATION_REASONS.CANCELLED,
-        isProvablyOptimal: false,
-        proofLabelDe: 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen (Abgebrochen)',
-        rawSpace: 2373046875,
-        paretoSpace: 0,
-        evaluatedCount: 0,
-        prunedByBoundCount: 0,
-        lowerBound: mapped[0].objectiveScore,
-        upperBound: null,
-        optimalityGapPct: null,
-        elapsedMs: 0,
-      };
-      renderOptimizerResults(mapped, sm, ctx);
-      showToast('Suche gestoppt – Zwischenergebnis übernommen.');
+    if (state.optWorker && state.optRunning) {
+      state.optWorker.postMessage({ type: 'PAUSE', runId: state.optRunSeq });
+      const pt = document.getElementById('optProgressText');
+      if (pt) pt.textContent = 'Pausiere & sichere Checkpoint nach aktuellem Rechenslice…';
     }
   });
 
@@ -1627,7 +1756,7 @@ async function init() {
       fetch('./data/mhn-catalog.json'),
       fetch('./data/meta-builds.json'),
       fetch('./data/sync-log.json').catch(() => null),
-      fetch('./data/phase4-audit-report.json').catch(() => null),
+      fetch('./data/phase5-audit-report.json').catch(() => fetch('./data/phase4-audit-report.json').catch(() => null)),
     ]);
     state.catalog = await catalogRes.json();
     state.builds = await buildsRes.json();
@@ -1646,8 +1775,10 @@ async function init() {
     renderModeFilterStrip();
     renderElementFilterStrip();
     renderVerificationFilterStrip();
+    renderGlobalSummaryBar();
     renderBuilds();
     initOptimizerControls();
+    updateResumeButtonVisibility();
     renderSources();
     checkSharedBuildHash();
   } catch (err) {

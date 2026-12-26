@@ -31,6 +31,7 @@ import {
   STATUS_TO_EXPLOIT_SKILL,
   WEAPON_PROFILES,
   GUNLANCE_SHELL_SPECS,
+  analyzeWeaponSpec,
   getWeaponAtGrade,
   getArmorAtGrade,
   getSkillEffect,
@@ -39,6 +40,7 @@ import {
   evaluateBuild,
 } from './engine.js';
 import { TERMINATION_REASONS, computeOptimalityGapPct } from './verification.js';
+import { computeConfigHash, createCheckpointPayload, validateCheckpoint } from './checkpoint.js';
 
 export const OPTIMIZATION_MODES = {
   MAX_DPS: {
@@ -192,7 +194,7 @@ export function getRelevantSkillsForConfig(weapon, mode, requiredSkills = {}, cu
 
   for (const id of [
     'ATTACK_BOOST', 'ATTACK_BOOST_SECRET', 'ATTACK_UP_CRITICAL_DOWN', 'BRAVERY',
-    'PEAK_PERFORMANCE', 'RISING_TIDE', 'HELLFIRE_CLOAK', 'POWERHOUSE', 'POWERHOUSE_CRITICAL',
+    'RISING_TIDE', 'HELLFIRE_CLOAK', 'POWERHOUSE', 'POWERHOUSE_CRITICAL',
     'CRITICAL_EYE', 'WEAKNESS_EXPLOIT', 'CRITICAL_BOOST', 'LATENT_POWER', 'LATENT_POWER_SECRET',
     'BRUTAL_STRIKE', 'RESUSCITATE', 'COALESCENCE', 'BUBBLY_DANCE', 'BLOODBLIGHT_CLOAK',
     'BREAK_ATTACK_BOOST', 'FIGHTING_SPIRIT', 'NERGIGANTE_GREED', 'DISABLE_PERFECT_EVADE',
@@ -201,19 +203,20 @@ export function getRelevantSkillsForConfig(weapon, mode, requiredSkills = {}, cu
     'BURST', 'BURST_SECRET', 'RESENTMENT',
   ]) s.add(id);
 
-  if (mode === 'MAX_DPS' || (customConditions && customConditions.remainingHpPct <= 29)) s.add('HEROICS');
+  if (mode === 'MAX_DPS' || mode === 'ENDGAME' || (customConditions && customConditions.remainingHpPct <= 29)) s.add('HEROICS');
+  if (mode === 'MAX_DPS' || mode === 'ENDGAME' || (customConditions && customConditions.remainingHpPct >= 100)) s.add('PEAK_PERFORMANCE');
   if (customConditions?.groupHunt) s.add('MULTI_ATTACK_BOOST');
   if (profile.needsLockOn) { s.add('LOCK_ON'); s.add('LOCK_ON_ENHANCEMENT'); }
   if (profile.guardUptime > 0) { s.add('OFFENSIVE_GUARD'); if (mode === 'COMFORT') s.add('GUARD'); }
-  if (profile.chargeRatio > 0.1 || weapon.spec?.shellingType === 'LONG') {
+  if (profile.chargeRatio > 0 || weapon.category === 'GUNLANCE') {
     s.add('FOCUS');
-    if (isElem) s.add('CHARGE_MASTER');
+    if (isElem && profile.chargeRatio > 0) s.add('CHARGE_MASTER');
   }
   if (profile.timedChargeShare > 0) s.add('JUST_CHARGE');
   if (profile.gaugeBonus > 0) s.add('POWER_PROLONGER');
   if (profile.morphShare > 0) { s.add('MORPH_BOOST'); s.add('MORPH_ATTACK_BOOST'); }
-  if (profile.aerialShare > 0.05) s.add('AIRBORNE');
-  if (profile.bluntShare > 0.15) s.add('CHARGE_UP');
+  if (profile.aerialShare > 0) s.add('AIRBORNE');
+  if (profile.bluntShare > 0) s.add('CHARGE_UP');
   if (profile.ranged) s.add('CRITICAL_RANGE_BOOST');
 
   if (weapon.category === 'GUNLANCE' || weapon.spec?.phialType === 'IMPACT') {
@@ -326,6 +329,7 @@ export function exactParetoPruneSlot(armors, armorGrade, relevantSkills, countDr
     if (!dominated) kept.push(A.armor);
   }
 
+  kept.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return kept;
 }
 
@@ -351,7 +355,16 @@ export function optimizeDriftsmeltsExact(catalog, baseConfig, objectiveFn, maxSl
 
   const weapon = catalog.weapons[baseConfig.weaponId];
   const weaponSnap = getWeaponAtGrade(weapon, baseConfig.weaponGrade ?? 10);
-  const relevantSet = new Set(getRelevantSkillsForConfig(weapon, baseConfig.mode || 'REAL_DPS', baseConfig.requiredSkills || {}, baseConfig.customConditions));
+  const specInfo = baseConfig._specInfo || analyzeWeaponSpec(weapon);
+  const mode = baseConfig.mode || 'REAL_DPS';
+  const fastDriftCfg = {
+    ...baseConfig,
+    _specInfo: specInfo,
+    _fast: true,
+    _skipMax: mode !== 'MAX_DPS' && mode !== 'ENDGAME',
+    _skipReal: mode === 'MAX_DPS',
+  };
+  const relevantSet = new Set(getRelevantSkillsForConfig(weapon, mode, baseConfig.requiredSkills || {}, baseConfig.customConditions));
   const blockedIds = new Set(baseEv.blockedSkills.map((b) => b.skillId));
 
   const poolSource = extraCandidatePool || catalog.driftsmeltPool;
@@ -372,25 +385,27 @@ export function optimizeDriftsmeltsExact(catalog, baseConfig, objectiveFn, maxSl
     };
   }
 
+  // Base raw skill map before adding remaining driftsmelts
+  const baseRawMap = {};
+  for (const s of baseEv.skills) baseRawMap[s.id] = s.rawLevel;
+
   // Order ALL eligible skills (no cutoff!) so high-value & Secret-unlock skills are tried first for a tight incumbent LB
   const secretBases = new Set(baseEv.inactiveSecrets.map((s) => s.requiresSkillId));
   const ordered = eligible
     .map((id) => {
-      const ev1 = evaluateBuild(catalog, { ...baseConfig, driftsmelts: [...fixed, id] });
+      const m1 = { ...baseRawMap, [id]: (baseRawMap[id] || 0) + 1 };
+      const agg1 = buildSkillAggregateFromMap(catalog, m1, { totalDriftSlots: baseEv.totalDriftSlots, totalDefense: baseEv.totalDefense, fast: true });
+      const ev1 = evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg1, fastDriftCfg);
       return { id, gain: objectiveFn(ev1), isSecretBase: secretBases.has(id) ? 1 : 0 };
     })
     .sort((a, b) => b.isSecretBase - a.isSecretBase || b.gain - a.gain || (a.id < b.id ? -1 : 1))
     .map((x) => x.id);
 
-  // Base raw skill map before adding remaining driftsmelts
-  const baseRawMap = {};
-  for (const s of baseEv.skills) baseRawMap[s.id] = s.rawLevel;
   const headrooms = ordered.map((id) => (catalog.skills[id]?.maxLevel || 5) - (baseEv.skillLevels[id] || 0));
   const hasCF = (baseEv.skillLevels.BRUTAL_STRIKE || 0) > 0;
 
   let bestScore = objectiveFn(baseEv);
   let bestCombo = [...fixed];
-  let bestEv = baseEv;
   let evaluatedNodes = 1;
   let prunedNodes = 0;
 
@@ -407,8 +422,9 @@ export function optimizeDriftsmeltsExact(catalog, baseConfig, objectiveFn, maxSl
     const aggMax = buildSkillAggregateFromMap(catalog, ubMap, {
       totalDriftSlots: baseEv.totalDriftSlots,
       totalDefense: baseEv.totalDefense,
+      fast: true,
     });
-    let ub = objectiveFn(evaluateAggregatedBuild(catalog, weapon, weaponSnap, aggMax, baseConfig));
+    let ub = objectiveFn(evaluateAggregatedBuild(catalog, weapon, weaponSnap, aggMax, fastDriftCfg));
 
     // If Critical Ferocity is active, positive affinity can be non-monotone: also test WITHOUT extra positive affinity!
     if (hasCF) {
@@ -420,8 +436,9 @@ export function optimizeDriftsmeltsExact(catalog, baseConfig, objectiveFn, maxSl
       const aggNoAff = buildSkillAggregateFromMap(catalog, ubMapNoAff, {
         totalDriftSlots: baseEv.totalDriftSlots,
         totalDefense: baseEv.totalDefense,
+        fast: true,
       });
-      const ub2 = objectiveFn(evaluateAggregatedBuild(catalog, weapon, weaponSnap, aggNoAff, baseConfig));
+      const ub2 = objectiveFn(evaluateAggregatedBuild(catalog, weapon, weaponSnap, aggNoAff, fastDriftCfg));
       if (ub2 > ub) ub = ub2;
     }
     return ub;
@@ -431,16 +448,16 @@ export function optimizeDriftsmeltsExact(catalog, baseConfig, objectiveFn, maxSl
     if (left === 0) {
       const agg = buildSkillAggregateFromMap(catalog, curMap, {
         totalDriftSlots: baseEv.totalDriftSlots,
-        appliedDriftsmelts: [...chosen],
+        appliedDriftsmelts: chosen,
         totalDefense: baseEv.totalDefense,
+        fast: true,
       });
-      const ev = evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, baseConfig);
+      const ev = evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, fastDriftCfg);
       const sc = objectiveFn(ev);
       evaluatedNodes++;
       if (sc > bestScore + 1e-9 || (Math.abs(sc - bestScore) <= 1e-9 && chosen.join(',') < bestCombo.join(','))) {
         bestScore = sc;
         bestCombo = [...chosen];
-        bestEv = ev;
       }
       return;
     }
@@ -472,10 +489,13 @@ export function optimizeDriftsmeltsExact(catalog, baseConfig, objectiveFn, maxSl
 
   dfs(0, remaining);
 
+  const finalEv = evaluateBuild(catalog, { ...baseConfig, driftsmelts: bestCombo });
+  const finalScore = objectiveFn(finalEv);
+
   return {
     driftsmelts: bestCombo,
-    score: bestScore,
-    evaluation: bestEv,
+    score: finalScore,
+    evaluation: finalEv,
     diagnostics: {
       candidateSkills: ordered,
       evaluatedNodes,
@@ -560,8 +580,9 @@ export function makeObjective(mode, weapon, requiredSkills = {}, useCustomDps = 
  *   level * max_{k=1..maxL}(effect(k) / k) * maxUptime(skill, weapon, mode, customConditions),
  * even if the skill was inactive in the partial prefix and unlocked by a later slot!
  */
-function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode, relevantSet, relevantDriftSkills, customConditions) {
+function buildPerSlotBucketBounds(catalog, paretoBySlot, slotOrder, snapCache, weapon, mode, relevantSet, relevantDriftSkills, customConditions) {
   const profile = WEAPON_PROFILES[weapon.category] || WEAPON_PROFILES.LONG_SWORD;
+  const specInfo = analyzeWeaponSpec(weapon);
   const isBowgun = weapon.category === 'LIGHT_BOWGUN' || weapon.category === 'HEAVY_BOWGUN';
   const isElemWeapon = ELEMENT_TYPES.includes(weapon.element);
   const isStatusWeapon = STATUS_TYPES.includes(weapon.element);
@@ -598,11 +619,8 @@ function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode
   const addFlatRaw = (skId, r) => { if (r > 0) flatRawRateMap.set(skId, r); };
   addFlatRaw('ATTACK_BOOST', maxRateVal('ATTACK_BOOST', 0));
   addFlatRaw('ATTACK_BOOST_SECRET', maxRateVal('ATTACK_BOOST_SECRET', 0));
-  if (isBowgun) {
-    let totalCap = 0; let normalCap = 0;
-    for (const a of (weapon.spec?.ammo || [])) { const c = a.cap || 1; totalCap += c; if (a.type === 'NORMAL') normalCap += c; }
-    const normShare = totalCap > 0 ? normalCap / totalCap : 0;
-    if (normShare > 0) addFlatRaw('ENHANCEMENT_NORMAL_AMMO', maxRateVal('ENHANCEMENT_NORMAL_AMMO', 0) * normShare);
+  if (isBowgun && specInfo.ammoShares.normal > 0) {
+    addFlatRaw('ENHANCEMENT_NORMAL_AMMO', maxRateVal('ENHANCEMENT_NORMAL_AMMO', 0) * specInfo.ammoShares.normal);
   }
   if (customConditions?.groupHunt) addFlatRaw('MULTI_ATTACK_BOOST', maxRateVal('MULTI_ATTACK_BOOST', 0));
   addFlatRaw('ATTACK_UP_CRITICAL_DOWN', maxRateVal('ATTACK_UP_CRITICAL_DOWN', 0));
@@ -637,10 +655,7 @@ function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode
 
   // --- Step ⑧ globalMult rates ---
   const globalSkillRateMap = new Map();
-  const addGlobalRate = (skId, rate) => {
-    if (rate > 0) globalSkillRateMap.set(skId, rate);
-  };
-
+  const addGlobalRate = (skId, rate) => { if (rate > 0) globalSkillRateMap.set(skId, rate); };
   addGlobalRate('RESUSCITATE', maxRatePct('RESUSCITATE', 0) * (useMaxUptime ? 1.0 : 0.85));
   addGlobalRate('COALESCENCE', maxRatePct('COALESCENCE', 0) * (useMaxUptime ? 0.60 : 0.30));
   addGlobalRate('BREAK_ATTACK_BOOST', maxRatePct('BREAK_ATTACK_BOOST', 0) * (useMaxUptime ? 1.0 : ((75 - 32) / 75)));
@@ -659,19 +674,13 @@ function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode
   addGlobalRate('BLOODBLIGHT_CLOAK', maxRatePct('BLOODBLIGHT_CLOAK', 0) * (useMaxUptime ? 1.0 : 0.65));
   addGlobalRate('SPECIAL_BOOST', maxRatePct('SPECIAL_BOOST', 0) * profile.spShare);
   addGlobalRate('SP_MOVE_BOOST_SECRET', maxRatePct('SP_MOVE_BOOST_SECRET', 0) * profile.spShare);
-  if (profile.ranged) {
-    addGlobalRate('CRITICAL_RANGE_BOOST', maxRatePct('CRITICAL_RANGE_BOOST', 0) * (useMaxUptime ? 1.0 : 0.78));
-  }
+  if (profile.ranged) addGlobalRate('CRITICAL_RANGE_BOOST', maxRatePct('CRITICAL_RANGE_BOOST', 0) * (useMaxUptime ? 1.0 : 0.78));
   if (profile.morphShare > 0) {
     addGlobalRate('MORPH_BOOST', maxRatePct('MORPH_BOOST', 1) * (useMaxUptime ? 1.0 : 0.75));
     addGlobalRate('MORPH_ATTACK_BOOST', maxRatePct('MORPH_ATTACK_BOOST', 0) * profile.morphShare);
   }
-  if (profile.aerialShare > 0) {
-    addGlobalRate('AIRBORNE', maxRatePct('AIRBORNE', 0) * profile.aerialShare);
-  }
-  if (profile.bluntShare > 0) {
-    addGlobalRate('CHARGE_UP', maxRatePct('CHARGE_UP', 0) * (useMaxUptime ? profile.bluntShare : profile.bluntShare * 0.48));
-  }
+  if (profile.aerialShare > 0) addGlobalRate('AIRBORNE', maxRatePct('AIRBORNE', 0) * profile.aerialShare);
+  if (profile.bluntShare > 0) addGlobalRate('CHARGE_UP', maxRatePct('CHARGE_UP', 0) * (useMaxUptime ? profile.bluntShare : profile.bluntShare * 0.48));
   addGlobalRate('LOCK_ON_ENHANCEMENT', 0.08 * (useMaxUptime ? 1.0 : (profile.needsLockOn ? 0.78 : 0.72)));
   if (activeExploitSkill) {
     const baseUp = weapon.element === 'POISON' ? (useMaxUptime ? 1.0 : 0.38)
@@ -685,17 +694,49 @@ function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode
     addGlobalRate('ENHANCEMENT_SLICING_AMMO', maxRatePct('ENHANCEMENT_SLICING_AMMO', 0) * 1.0);
   }
 
+  // --- Step ⑩ Positive Affinity rates (admissible when !BRUTAL_STRIKE) ---
+  const affRateMap = new Map();
+  affRateMap.set('CRITICAL_EYE', maxRateVal('CRITICAL_EYE', 0));
+  affRateMap.set('WEAKNESS_EXPLOIT', maxRateVal('WEAKNESS_EXPLOIT', 0) * (useMaxUptime ? 1.0 : (profile.needsLockOn ? 0.78 : 0.72)));
+  affRateMap.set('LATENT_POWER', maxRateVal('LATENT_POWER', 0) * (useMaxUptime ? 1.0 : ((75 - 25) / 75)));
+  affRateMap.set('POWERHOUSE_CRITICAL', maxRateVal('POWERHOUSE_CRITICAL', 0, 8));
+  affRateMap.set('BLOODBLIGHT_CLOAK', maxRateVal('BLOODBLIGHT_CLOAK', 3) * (useMaxUptime ? 1.0 : 0.65));
+
+  // --- FARM Partbreak rates ---
+  const pbRateMap = new Map();
+  pbRateMap.set('PARTBREAKER', maxRatePct('PARTBREAKER', 0));
+  pbRateMap.set('PART_BREAKER_SECRET', maxRatePct('PART_BREAKER_SECRET', 0));
+  pbRateMap.set('PART_BREAK_SPECIAL_BOOST', maxRatePct('PART_BREAK_SPECIAL_BOOST', 0) * profile.spShare);
+
+  // --- COMFORT Score convex-safe point rates ---
+  const comfortRateMap = new Map();
+  comfortRateMap.set('DIVINE_BLESSING', 7);
+  comfortRateMap.set('HEALTH_BOOST', 5);
+  comfortRateMap.set('GUTS', 14);
+  comfortRateMap.set('EARPLUGS', 6);
+  comfortRateMap.set('EVADE_EXTENDER', 6);
+  comfortRateMap.set('ARTFUL_DODGER', 6);
+  comfortRateMap.set('BUBBLY_DANCE', 6);
+  if (profile.guardUptime > 0) comfortRateMap.set('GUARD', 5);
+  comfortRateMap.set('BLOODBLIGHT_CLOAK', 10);
+  if (profile.needsLockOn) comfortRateMap.set('LOCK_ON', 22);
+  if (weapon.category === 'BOW') comfortRateMap.set('FOCUS', 20 / 3);
+
   const perSlotMaxRawPct = new Array(5).fill(0);
   const perSlotMaxFlatRaw = new Array(5).fill(0);
   const perSlotMaxElePct = new Array(5).fill(0);
   const perSlotMaxFlatEle = new Array(5).fill(0);
   const perSlotMaxGlobalPct = new Array(5).fill(0);
+  const perSlotMaxAff = new Array(5).fill(0);
+  const perSlotMaxPbPct = new Array(5).fill(0);
+  const perSlotMaxComfort = new Array(5).fill(0);
 
   for (let d = 0; d < 5; d++) {
-    const slot = SLOT_ORDER[d];
+    const slot = slotOrder[d];
     for (const a of paretoBySlot[slot]) {
       const snap = snapCache.get(a.id);
       let pRawPct = 0; let pFlatRaw = 0; let pElePct = 0; let pFlatEle = 0; let pGlobalPct = 0;
+      let pAff = 0; let pPb = 0; let pComf = 0;
       for (const sk of snap.skills) {
         if (!relevantSet.has(sk.id)) continue;
         const r1 = rawPctRateMap.get(sk.id); if (r1) pRawPct += sk.level * r1;
@@ -703,12 +744,18 @@ function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode
         const r3 = elePctRateMap.get(sk.id); if (r3) pElePct += sk.level * r3;
         const r4 = flatEleRateMap.get(sk.id); if (r4) pFlatEle += sk.level * r4;
         const r5 = globalSkillRateMap.get(sk.id); if (r5) pGlobalPct += sk.level * r5;
+        const r6 = affRateMap.get(sk.id); if (r6) pAff += sk.level * r6;
+        const r7 = pbRateMap.get(sk.id); if (r7) pPb += sk.level * r7;
+        const r8 = comfortRateMap.get(sk.id); if (r8) pComf += sk.level * r8;
       }
       if (pRawPct > perSlotMaxRawPct[d]) perSlotMaxRawPct[d] = pRawPct;
       if (pFlatRaw > perSlotMaxFlatRaw[d]) perSlotMaxFlatRaw[d] = pFlatRaw;
       if (pElePct > perSlotMaxElePct[d]) perSlotMaxElePct[d] = pElePct;
       if (pFlatEle > perSlotMaxFlatEle[d]) perSlotMaxFlatEle[d] = pFlatEle;
       if (pGlobalPct > perSlotMaxGlobalPct[d]) perSlotMaxGlobalPct[d] = pGlobalPct;
+      if (pAff > perSlotMaxAff[d]) perSlotMaxAff[d] = pAff;
+      if (pPb > perSlotMaxPbPct[d]) perSlotMaxPbPct[d] = pPb;
+      if (pComf > perSlotMaxComfort[d]) perSlotMaxComfort[d] = pComf;
     }
   }
 
@@ -718,43 +765,44 @@ function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode
     return out;
   };
 
-  let maxDriftRawPct = 0; let maxDriftFlatRaw = 0; let maxDriftElePct = 0; let maxDriftFlatEle = 0; let maxDriftGlobalRate = 0;
+  let maxDriftRawPct = 0; let maxDriftFlatRaw = 0; let maxDriftElePct = 0; let maxDriftFlatEle = 0;
+  let maxDriftGlobalRate = 0; let maxDriftAff = 0; let maxDriftPb = 0; let maxDriftComfort = 0;
   for (const dSk of relevantDriftSkills) {
     maxDriftRawPct = Math.max(maxDriftRawPct, rawPctRateMap.get(dSk) || 0);
     maxDriftFlatRaw = Math.max(maxDriftFlatRaw, flatRawRateMap.get(dSk) || 0);
     maxDriftElePct = Math.max(maxDriftElePct, elePctRateMap.get(dSk) || 0);
     maxDriftFlatEle = Math.max(maxDriftFlatEle, flatEleRateMap.get(dSk) || 0);
     maxDriftGlobalRate = Math.max(maxDriftGlobalRate, globalSkillRateMap.get(dSk) || 0);
+    maxDriftAff = Math.max(maxDriftAff, affRateMap.get(dSk) || 0);
+    maxDriftPb = Math.max(maxDriftPb, pbRateMap.get(dSk) || 0);
+    maxDriftComfort = Math.max(maxDriftComfort, comfortRateMap.get(dSk) || 0);
   }
 
-  // Weapon built-in Step ① & Step ④ bonuses (Hunting Horn melodies & Switch Axe phials)
-  let baseSpecRawPct = 0;
-  let baseSpecElePct = 0;
-  if (weapon.category === 'HUNTING_HORN' && Array.isArray(weapon.spec?.melodies)) {
-    for (const m of weapon.spec.melodies) {
-      if (m.includes('ATTACK_UP_L')) baseSpecRawPct = Math.max(baseSpecRawPct, 0.20 * (useMaxUptime ? 1.0 : 0.80));
-      else if (m.includes('ATTACK_UP')) baseSpecRawPct = Math.max(baseSpecRawPct, 0.15 * (useMaxUptime ? 1.0 : 0.80));
-      if (m.includes('ELEMENT_UP') || m.includes('ELEMENTAL_ATTACK_UP')) baseSpecElePct = Math.max(baseSpecElePct, 0.20 * (useMaxUptime ? 1.0 : 0.80));
-    }
-  }
-  if (weapon.category === 'SWITCH_AXE') {
-    if (weapon.spec?.phialType === 'POWER') baseSpecRawPct += 0.15 * 0.55;
-    else if (weapon.spec?.phialType === 'POWER_ELEMENT') baseSpecElePct += 0.25 * 0.55;
-  }
+  const baseSpecRawPct = specInfo.hhAttackMult * (useMaxUptime ? 1.0 : 0.80) + specInfo.saSwordRawBonus;
+  const baseSpecElePct = specInfo.hhElementMult * (useMaxUptime ? 1.0 : 0.80) + specInfo.saSwordEleBonus;
+  const baseSpecAff = specInfo.hhAffinityBonus * (useMaxUptime ? 1.0 : 0.80);
+  const baseSpecComfort = specInfo.hhComfortBonus + (isBowgun ? 25 : 0);
 
   const gunlanceShellShare = weapon.category === 'GUNLANCE'
     ? (GUNLANCE_SHELL_SPECS[weapon.spec?.shellingType || 'NORMAL'] || GUNLANCE_SHELL_SPECS.NORMAL).shellShare
     : 0;
 
   return {
+    specInfo,
+    profile,
     rawPctRateMap, flatRawRateMap, elePctRateMap, flatEleRateMap, globalSkillRateMap,
+    affRateMap, pbRateMap, comfortRateMap,
     suffixRawPctCap: makeSuffix(perSlotMaxRawPct),
     suffixFlatRawCap: makeSuffix(perSlotMaxFlatRaw),
     suffixElePctCap: makeSuffix(perSlotMaxElePct),
     suffixFlatEleCap: makeSuffix(perSlotMaxFlatEle),
     suffixGlobalPctCap: makeSuffix(perSlotMaxGlobalPct),
+    suffixAffCap: makeSuffix(perSlotMaxAff),
+    suffixPbPctCap: makeSuffix(perSlotMaxPbPct),
+    suffixComfortCap: makeSuffix(perSlotMaxComfort),
     maxDriftRawPct, maxDriftFlatRaw, maxDriftElePct, maxDriftFlatEle, maxDriftGlobalRate,
-    baseSpecRawPct, baseSpecElePct, gunlanceShellShare,
+    maxDriftAff, maxDriftPb, maxDriftComfort,
+    baseSpecRawPct, baseSpecElePct, baseSpecAff, baseSpecComfort, gunlanceShellShare,
     powerhouseRatePct: maxRatePct('POWERHOUSE', 0) * (useMaxUptime ? 1.0 : 0.72),
   };
 }
@@ -763,17 +811,30 @@ function buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode
  * Compute a mathematically admissible upper bound for ANY valid completion of slots `depth..4`
  * (including any valid allocation of all remaining driftsmelt slots!).
  *
- * Uses the minimum of:
- *   (1) Skill-Envelope Relaxation (exact component-wise max per skill across remaining slots)
- *   (2) Per-Slot Convex-Safe Additive Bucket Caps on Step ①/② Raw, Step ④ Element, and Step ⑧ Global
- *       (prevents one imaginary slot from simultaneously supplying 15 incompatible high-tier skills,
- *       while remaining 100.00% mathematically admissible!)
+ * Combines:
+ *   (1) Exact component-wise Skill-Envelope Relaxation
+ *   (2) Zero-Loophole Convex-Safe Per-Slot Additive Bucket Caps on Step ①/② Raw, Step ④ Element,
+ *       Step ⑧ Global, Step ⑩ Positive Affinity (when !BRUTAL_STRIKE), FARM Partbreak & COMFORT Score.
  */
 function computeArmorSuffixUpperBound(
   catalog, weapon, weaponSnap, baseEvalCfg, objectiveFn,
   curRawMap, curSlots, depth, suffixMax, suffixMaxSlots, bucketCaps,
-  autoDriftsmelt, relevantDriftSkills
+  autoDriftsmelt, relevantDriftSkills, ubMemo
 ) {
+  let memoKey = null;
+  if (ubMemo) {
+    const keys = Object.keys(curRawMap).sort();
+    let s = `${depth}|${curSlots}|`;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = curRawMap[k];
+      if (v > 0) s += `${k}:${v},`;
+    }
+    memoKey = s;
+    const cached = ubMemo.get(memoKey);
+    if (cached !== undefined) return cached;
+  }
+
   const ubMap = { ...curRawMap };
   const sMax = suffixMax[depth];
   for (const [sk, lvl] of Object.entries(sMax)) {
@@ -787,8 +848,9 @@ function computeArmorSuffixUpperBound(
     }
   }
 
-  // Exact, zero-loophole algebraic upper bounds for Step ①/② Raw, Step ④ Element, and Step ⑧ Global
-  let prefixRawPct = 0; let prefixFlatRaw = 0; let prefixElePct = 0; let prefixFlatEle = 0; let prefixGlobalPct = 0;
+  // Exact, zero-loophole algebraic upper bounds across Steps ①/②, ④, ⑧, ⑩, FARM & COMFORT
+  let prefixRawPct = 0; let prefixFlatRaw = 0; let prefixElePct = 0; let prefixFlatEle = 0;
+  let prefixGlobalPct = 0; let prefixAff = 0; let prefixPb = 0; let prefixComfort = 0;
   for (const [sk, lvl] of Object.entries(curRawMap)) {
     if (lvl <= 0) continue;
     const r1 = bucketCaps.rawPctRateMap.get(sk); if (r1) prefixRawPct += lvl * r1;
@@ -796,6 +858,9 @@ function computeArmorSuffixUpperBound(
     const r3 = bucketCaps.elePctRateMap.get(sk); if (r3) prefixElePct += lvl * r3;
     const r4 = bucketCaps.flatEleRateMap.get(sk); if (r4) prefixFlatEle += lvl * r4;
     const r5 = bucketCaps.globalSkillRateMap.get(sk); if (r5) prefixGlobalPct += lvl * r5;
+    const r6 = bucketCaps.affRateMap.get(sk); if (r6) prefixAff += lvl * r6;
+    const r7 = bucketCaps.pbRateMap.get(sk); if (r7) prefixPb += lvl * r7;
+    const r8 = bucketCaps.comfortRateMap.get(sk); if (r8) prefixComfort += lvl * r8;
   }
 
   const dSlots = autoDriftsmelt ? totalMaxSlots : 0;
@@ -815,28 +880,42 @@ function computeArmorSuffixUpperBound(
 
   const maxAllowedGlobalMult = 1.0 + prefixGlobalPct + bucketCaps.suffixGlobalPctCap[depth] + dSlots * bucketCaps.maxDriftGlobalRate + 0.003;
 
+  const styleAff = weapon.styleCustomizable ? (Number(baseEvalCfg.styleAffinityBonus) || 0) : 0;
+  const maxAllowedAffinity = Math.min(
+    100,
+    weaponSnap.critical + styleAff + bucketCaps.baseSpecAff + prefixAff + bucketCaps.suffixAffCap[depth] + dSlots * bucketCaps.maxDriftAff + 0.5
+  );
+
+  const lockOnPartFactor = (bucketCaps.profile.needsLockOn && (ubMap.LOCK_ON || 0) >= 1) ? 1.18 : 1.0;
+  const maxAllowedPartbreak = (1.0 + prefixPb + bucketCaps.suffixPbPctCap[depth] + dSlots * bucketCaps.maxDriftPb + 0.002) * lockOnPartFactor;
+  const maxAllowedComfort = Math.min(100, Math.ceil(bucketCaps.baseSpecComfort + prefixComfort + bucketCaps.suffixComfortCap[depth] + dSlots * bucketCaps.maxDriftComfort));
+
   const mode = baseEvalCfg.mode;
   const fastUbBaseCfg = {
     ...baseEvalCfg,
+    _specInfo: bucketCaps.specInfo,
     _fast: true,
     _skipMax: mode !== 'MAX_DPS' && mode !== 'ENDGAME',
     _skipReal: mode === 'MAX_DPS',
+    _maxAffinityCap: maxAllowedAffinity,
   };
 
   const evalRelaxed = (map, overrideAff) => {
-    const agg = buildSkillAggregateFromMap(catalog, map, { totalDriftSlots: totalMaxSlots });
-    agg.blockedSkills = [];
+    const agg = buildSkillAggregateFromMap(catalog, map, {
+      totalDriftSlots: totalMaxSlots,
+      fast: true,
+      ignoreConflicts: true,
+    });
     const cfg = overrideAff !== undefined ? { ...fastUbBaseCfg, _overrideAffinity: overrideAff } : fastUbBaseCfg;
     const ev = evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, cfg);
 
-    // Apply provably admissible tightening across Step ①/② Raw, Step ④ Element, and Step ⑧ Global
+    // Apply provably admissible tightening across Steps ①/② Raw, Step ④ Element, Step ⑧ Global, FARM & COMFORT
     const tightenDps = (d) => {
       let rawScale = 1.0;
       let eleScale = 1.0;
 
       if (d.effectiveRaw > maxAllowedEffectiveRaw && d.effectiveRaw > 0) {
         const rRaw = maxAllowedEffectiveRaw / d.effectiveRaw;
-        // For Gunlance, shelling part does not depend on effectiveRaw — keep shellShare unscaled!
         rawScale *= bucketCaps.gunlanceShellShare > 0
           ? ((1 - bucketCaps.gunlanceShellShare) * rRaw + bucketCaps.gunlanceShellShare)
           : rRaw;
@@ -872,10 +951,12 @@ function computeArmorSuffixUpperBound(
       maxDps: tightenDps(ev.maxDps),
       realDps: tightenDps(ev.realDps),
       customDps: ev.customDps ? tightenDps(ev.customDps) : null,
+      comfortScore: Math.min(ev.comfortScore, maxAllowedComfort),
     };
+    const effPb = Math.min(ev.partbreakMultiplier, maxAllowedPartbreak);
+    tightenedEv.farmScore = Math.ceil(tightenedEv.realDps.totalDamage * effPb);
     if (ev.realDps.totalDamage > 0 && tightenedEv.realDps.totalDamage < ev.realDps.totalDamage) {
       const r = tightenedEv.realDps.totalDamage / ev.realDps.totalDamage;
-      tightenedEv.farmScore = Math.ceil(ev.farmScore * r);
       tightenedEv.statusScore = Math.ceil(ev.statusScore * r);
     }
     return objectiveFn(tightenedEv);
@@ -886,6 +967,13 @@ function computeArmorSuffixUpperBound(
   if ((ubMap.BRUTAL_STRIKE || 0) > 0) {
     const ubNeg = evalRelaxed(ubMap, -100);
     if (ubNeg > ub) ub = ubNeg;
+    // Also evaluate positive-affinity ceiling WITHOUT BRUTAL_STRIKE penalty in case a completion omits BRUTAL_STRIKE!
+    if (!(curRawMap.BRUTAL_STRIKE > 0)) {
+      const noCfMap = { ...ubMap };
+      delete noCfMap.BRUTAL_STRIKE;
+      const ubNoCf = evalRelaxed(noCfMap, undefined);
+      if (ubNoCf > ub) ub = ubNoCf;
+    }
   }
 
   if (mode === 'COMFORT') {
@@ -899,15 +987,22 @@ function computeArmorSuffixUpperBound(
     }
   }
 
+  if (ubMemo && memoKey) {
+    if (ubMemo.size >= 40_000) ubMemo.clear();
+    ubMemo.set(memoKey, ub);
+  }
   return ub;
 }
 
 /**
- * PHASE 3: Exact Pareto + Best-First Branch-and-Bound + Global Driftsmelt Build Optimizer.
+ * PHASE 5: Resumable Exact Pareto + Best-First Branch-and-Bound + Lossless Global Driftsmelt Optimizer.
  *
- * Returns Top 3 distinct builds plus full mathematical diagnostics:
- *   rawSpace, paretoSpace, evaluatedCount, prunedByBoundCount,
- *   lowerBound, upperBound, optimalityGapPct, isProvablyOptimal, strategy.
+ * Supports:
+ *  - Seamless checkpoint save & resume (`options.resumeCheckpoint`, `results.checkpoint`)
+ *  - Strict schema, checksum, catalog/engine/optimizer version & configHash compatibility validation
+ *  - Dynamic smallest-Pareto-first slot branching order (persisted in checkpoint `slotOrder`)
+ *  - Zero-loophole per-slot admissible bucket bounds + prefix UB memoization + `maxOpenNodes` memory guard
+ *  - Exact Top 3 distinct builds plus full mathematical diagnostics (`openNodeCount`, `resumeCount`, `cumulativeDurationMs`).
  */
 export function optimizeBuilds(catalog, options) {
   const t0 = performance.now();
@@ -927,8 +1022,11 @@ export function optimizeBuilds(catalog, options) {
   const customConditions = options.customConditions || null;
   const maxBnbNodes = options.maxBnbNodes ?? (options.forceExact ? 2_000_000 : 12_000);
   const maxBnbMs = options.maxBnbMs ?? (options.forceExact ? 60_000 : 1800);
+  const maxOpenNodes = options.maxOpenNodes ?? 250_000;
+  const buildId = options.buildId || null;
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
   const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : () => false;
+  const shouldPause = typeof options.shouldPause === 'function' ? options.shouldPause : () => false;
 
   // Enforce bowgun ammo Recoil/Reload minimums in non-MAX_DPS modes
   if ((weapon.category === 'LIGHT_BOWGUN' || weapon.category === 'HEAVY_BOWGUN') && mode !== 'MAX_DPS') {
@@ -937,6 +1035,23 @@ export function optimizeBuilds(catalog, options) {
     if (reqRec > 0 && !requiredSkills.RECOIL_DOWN) requiredSkills.RECOIL_DOWN = Math.min(reqRec, armorGrade <= 6 ? 2 : reqRec);
     if (reqRel > 0 && !requiredSkills.RELOAD_SPEED) requiredSkills.RELOAD_SPEED = Math.min(reqRel, armorGrade <= 6 ? 2 : reqRel);
   }
+
+  const normalizedConfig = {
+    weaponId: weapon.id,
+    mode,
+    weaponGrade,
+    armorGrade,
+    targetMonsterId,
+    requiredSkills,
+    autoDriftsmelt,
+    driftsmelts: userDriftsmelts,
+    ownedArmorIds: ownedArmorSet ? [...ownedArmorSet] : null,
+    styleAttackBonus: options.styleAttackBonus || 0,
+    styleElementBonus: options.styleElementBonus || 0,
+    styleAffinityBonus: options.styleAffinityBonus || 0,
+    customConditions,
+  };
+  const configHash = computeConfigHash(normalizedConfig);
 
   // 1. Collect all legally eligible armors per slot across ALL 375 pieces
   const eligibleBySlot = { HEAD: [], CHEST: [], ARMS: [], WAIST: [], LEGS: [] };
@@ -957,8 +1072,13 @@ export function optimizeBuilds(catalog, options) {
   // 2. Mathematically Lossless Exact Pareto Dominance Pruning per slot
   const relevantSkills = getRelevantSkillsForConfig(weapon, mode, requiredSkills, customConditions);
   const relevantSet = new Set(relevantSkills);
-  const preserveAffEq = weaponSnap.critical <= 0; // preserve affinity equality when negative-crit / CF may apply
+  const anyBrutalStrikeAvailable =
+    (weaponSnap.skills || []).some((s) => s.id === 'BRUTAL_STRIKE') ||
+    SLOT_ORDER.some((sl) => eligibleBySlot[sl].some((a) => getArmorAtGrade(a, armorGrade).skills.some((sk) => sk.id === 'BRUTAL_STRIKE')));
+  const preserveAffEq = anyBrutalStrikeAvailable;
   const paretoBySlot = {};
+  const paretoIdsBySlot = {};
+  const paretoIndexBySlot = {};
   const snapCache = new Map();
 
   for (const slot of SLOT_ORDER) {
@@ -971,12 +1091,15 @@ export function optimizeBuilds(catalog, options) {
     );
     for (const a of kept) snapCache.set(a.id, getArmorAtGrade(a, armorGrade));
     paretoBySlot[slot] = kept;
+    paretoIdsBySlot[slot] = kept.map((a) => a.id);
+    paretoIndexBySlot[slot] = new Map(kept.map((a, idx) => [a.id, idx]));
   }
 
   const paretoCounts = Object.fromEntries(SLOT_ORDER.map((s) => [s, paretoBySlot[s].length]));
   const paretoSpace = SLOT_ORDER.reduce((acc, s) => acc * paretoBySlot[s].length, 1);
 
   const objective = makeObjective(mode, weapon, requiredSkills, Boolean(customConditions));
+  const specInfo = analyzeWeaponSpec(weapon);
   const baseEvalCfg = {
     weaponId: weapon.id,
     weaponGrade,
@@ -988,13 +1111,51 @@ export function optimizeBuilds(catalog, options) {
     styleAffinityBonus: options.styleAffinityBonus || 0,
     customConditions,
     mode,
+    _specInfo: specInfo,
   };
 
   const relevantDriftSkills = catalog.driftsmeltPool.filter((id) => relevantSet.has(id));
 
-  // Helper to evaluate a complete 5-piece armor combination (with global exact driftsmelts if enabled)
+  // Initial weapon skill map
+  const weaponBaseMap = {};
+  for (const s of weaponSnap.skills || []) weaponBaseMap[s.id] = (weaponBaseMap[s.id] || 0) + s.level;
+  for (const d of userDriftsmelts) if (d) weaponBaseMap[d] = (weaponBaseMap[d] || 0) + 1;
+
+  // Validate optional resumeCheckpoint strictly before using!
+  let resumedFromCheckpoint = false;
+  let checkpointRejectedReason = null;
+  let priorDurationMs = 0;
+  let resumeCount = 0;
+  let lastResumedAt = null;
   let evaluatedCount = 0;
+  let prunedByBoundCount = 0;
+  let bnbNodesExpanded = 0;
+
+  let slotOrder = [...SLOT_ORDER];
+
+  if (options.resumeCheckpoint) {
+    const check = validateCheckpoint(options.resumeCheckpoint, {
+      buildId,
+      weaponId: weapon.id,
+      mode,
+      catalogVersion: catalog.meta?.updatedAt || null,
+      configHash,
+      paretoIdsBySlot,
+    });
+    if (check.valid) {
+      resumedFromCheckpoint = true;
+      slotOrder = [...options.resumeCheckpoint.slotOrder];
+    } else {
+      checkpointRejectedReason = check.reason;
+      if (options.strictResume) {
+        throw new Error(`Checkpoint-Wiederaufnahme abgelehnt: ${check.reason}`);
+      }
+    }
+  }
+
+  // Helper to evaluate a complete 5-piece armor combination (with global exact driftsmelts if enabled)
   const fullEvalMemo = new Map();
+  let driftPrunedTotal = 0;
   function evalComplete(armorIds, withAutoDrifts = autoDriftsmelt) {
     const key = SLOT_ORDER.map((s) => armorIds[s]).join('|') + (withAutoDrifts ? ':D' : ':N');
     if (fullEvalMemo.has(key)) return fullEvalMemo.get(key);
@@ -1007,6 +1168,7 @@ export function optimizeBuilds(catalog, options) {
         const res = optimizeDriftsmeltsExact(catalog, { ...baseEvalCfg, armorIds }, objective, totalSlots, userDriftsmelts);
         drifts = res.driftsmelts;
         ev = res.evaluation;
+        driftPrunedTotal += res.diagnostics?.prunedNodes || 0;
       } else {
         ev = evaluateBuild(catalog, { ...baseEvalCfg, armorIds, driftsmelts: drifts });
       }
@@ -1018,30 +1180,6 @@ export function optimizeBuilds(catalog, options) {
     return out;
   }
 
-  // 3. Fast Warm-Start Incumbent: Pareto Beam + Genuine 1-Slot & 2-Slot Pairwise Local Refinement!
-  const BEAM_WIDTH = 75;
-  const neutralBySlot = {};
-  for (const slot of SLOT_ORDER) {
-    const neutral = paretoBySlot[slot].find((a) => !snapCache.get(a.id).skills.some((sk) => relevantSet.has(sk.id)));
-    neutralBySlot[slot] = (neutral || paretoBySlot[slot][paretoBySlot[slot].length - 1]).id;
-  }
-
-  let beam = [{ armorIds: {}, score: 0 }];
-  for (const slot of SLOT_ORDER) {
-    const nextBeam = [];
-    for (const partial of beam) {
-      for (const armor of paretoBySlot[slot]) {
-        const armorIds = { ...partial.armorIds, [slot]: armor.id };
-        const fullIds = { ...neutralBySlot, ...armorIds };
-        const ev = evaluateBuild(catalog, { ...baseEvalCfg, armorIds: fullIds, driftsmelts: userDriftsmelts });
-        evaluatedCount++;
-        nextBeam.push({ armorIds, score: objective(ev), ev });
-      }
-    }
-    nextBeam.sort((a, b) => b.score - a.score);
-    beam = nextBeam.slice(0, BEAM_WIDTH);
-  }
-
   // Maintain deterministic Top-K distinct incumbents
   const bestPool = new Map();
   function recordCandidate(cand) {
@@ -1050,103 +1188,13 @@ export function optimizeBuilds(catalog, options) {
     if (!prev || cand.score > prev.score) bestPool.set(sig, cand);
   }
 
-  for (const b of beam.slice(0, 12)) {
-    recordCandidate(evalComplete(b.armorIds, autoDriftsmelt));
-  }
-
-  // Genuine 1-Slot AND 2-Slot Pairwise Coordinate Refinement on top warm-start seed!
-  const sortedSeeds = [...bestPool.values()].sort(compareCandidatesDeterministic);
-  if (sortedSeeds.length) {
-    let cur = sortedSeeds[0];
-    // 1-Slot exhaustive pass over ALL Pareto pieces (fast quick-filter when autoDriftsmelt=true)
-    for (let pass = 0; pass < 2; pass++) {
-      let improved = false;
-      for (const slot of SLOT_ORDER) {
-        if (!autoDriftsmelt) {
-          for (const alt of paretoBySlot[slot]) {
-            if (alt.id === cur.armorIds[slot]) continue;
-            const cand = evalComplete({ ...cur.armorIds, [slot]: alt.id }, false);
-            recordCandidate(cand);
-            if (cand.score > cur.score + 1e-6) { cur = cand; improved = true; }
-          }
-        } else {
-          const rankedAlts = paretoBySlot[slot]
-            .filter((alt) => alt.id !== cur.armorIds[slot])
-            .map((alt) => ({ alt, quick: evalComplete({ ...cur.armorIds, [slot]: alt.id }, false).score }))
-            .sort((x, y) => y.quick - x.quick)
-            .slice(0, 8);
-          for (const { alt } of rankedAlts) {
-            const cand = evalComplete({ ...cur.armorIds, [slot]: alt.id }, true);
-            recordCandidate(cand);
-            if (cand.score > cur.score + 1e-6) { cur = cand; improved = true; }
-          }
-        }
-      }
-      if (!improved) break;
-    }
-    // 2-Slot pairwise pass across all 10 slot pairs (top 6 Pareto pieces per slot -> 360 pairs, fast & catches joint Secret/synergy unlocks!)
-    const top6BySlot = {};
-    for (const slot of SLOT_ORDER) {
-      top6BySlot[slot] = [...paretoBySlot[slot]]
-        .map((a) => ({ a, sc: evalComplete({ ...cur.armorIds, [slot]: a.id }, false).score }))
-        .sort((x, y) => y.sc - x.sc)
-        .slice(0, 6)
-        .map((x) => x.a);
-    }
-    const twoSlotPromising = [];
-    for (let s1 = 0; s1 < 5; s1++) {
-      for (let s2 = s1 + 1; s2 < 5; s2++) {
-        const slot1 = SLOT_ORDER[s1];
-        const slot2 = SLOT_ORDER[s2];
-        for (const a1 of top6BySlot[slot1]) {
-          for (const a2 of top6BySlot[slot2]) {
-            if (a1.id === cur.armorIds[slot1] && a2.id === cur.armorIds[slot2]) continue;
-            const testIds = { ...cur.armorIds, [slot1]: a1.id, [slot2]: a2.id };
-            const quick = evalComplete(testIds, false);
-            if (!autoDriftsmelt) {
-              recordCandidate(quick);
-              if (quick.score > cur.score + 1e-6) cur = quick;
-            } else {
-              twoSlotPromising.push(quick);
-            }
-          }
-        }
-      }
-    }
-    if (autoDriftsmelt && twoSlotPromising.length) {
-      twoSlotPromising.sort((a, b) => b.score - a.score);
-      for (const p of twoSlotPromising.slice(0, 12)) {
-        const full = evalComplete(p.armorIds, true);
-        recordCandidate(full);
-        if (full.score > cur.score + 1e-6) cur = full;
-      }
-    }
-  }
-
-  let incumbent = [...bestPool.values()].sort(compareCandidatesDeterministic)[0];
-  let lowerBound = incumbent ? incumbent.score : 0;
-
-  if (onProgress) {
-    onProgress({
-      phase: 'warm_start',
-      evaluatedCount,
-      prunedByBoundCount: 0,
-      lowerBound: Math.round(lowerBound),
-      upperBound: null,
-      optimalityGapPct: null,
-      elapsedMs: Math.round(performance.now() - t0),
-      interimTop3: [...bestPool.values()].sort(compareCandidatesDeterministic).slice(0, 3),
-    });
-  }
-
-  // 4. BEST-FIRST (MAX-UB) EXACT BRANCH-AND-BOUND OVER ALL PARETO SLOTS!
-  // Precompute Suffix Maximum Skill Envelopes
+  // Precompute Suffix Maximum Skill Envelopes along `slotOrder`
   const suffixMax = Array.from({ length: 6 }, () => ({}));
   const suffixMaxSlots = new Array(6).fill(0);
   const suffixSubtreeSize = new Array(6).fill(1);
 
   for (let d = 4; d >= 0; d--) {
-    const slot = SLOT_ORDER[d];
+    const slot = slotOrder[d];
     suffixSubtreeSize[d] = suffixSubtreeSize[d + 1] * paretoBySlot[slot].length;
     const slotMax = {};
     let maxSl = 0;
@@ -1166,23 +1214,196 @@ export function optimizeBuilds(catalog, options) {
     }
   }
 
-  const bucketCaps = buildPerSlotBucketBounds(catalog, paretoBySlot, snapCache, weapon, mode, relevantSet, relevantDriftSkills, customConditions);
-
-  // Initial weapon skill map
-  const weaponBaseMap = {};
-  for (const s of weaponSnap.skills || []) weaponBaseMap[s.id] = (weaponBaseMap[s.id] || 0) + s.level;
-  for (const d of userDriftsmelts) if (d) weaponBaseMap[d] = (weaponBaseMap[d] || 0) + 1;
-
-  const heap = new MaxHeap();
-  const rootUb = computeArmorSuffixUpperBound(
-    catalog, weapon, weaponSnap, baseEvalCfg, objective,
-    weaponBaseMap, 0, 0, suffixMax, suffixMaxSlots, bucketCaps, autoDriftsmelt, relevantDriftSkills
+  const bucketCaps = buildPerSlotBucketBounds(
+    catalog, paretoBySlot, slotOrder, snapCache, weapon, mode, relevantSet, relevantDriftSkills, customConditions
   );
+  const ubMemo = new Map();
+  const heap = new MaxHeap();
+  let incumbent = null;
+  let lowerBound = 0;
 
-  heap.push({ depth: 0, armorIds: {}, rawMap: weaponBaseMap, slots: 0, ub: rootUb });
+  // Helper to reconstruct rawMap & armorIds from compact checkpoint node `[depth, ub, slots, ...indices]`
+  function hydrateNodeFromCompact(tuple) {
+    const depth = tuple[0];
+    const ub = tuple[1];
+    const slots = tuple[2];
+    const armorIds = {};
+    const rawMap = { ...weaponBaseMap };
+    for (let d = 0; d < depth; d++) {
+      const sl = slotOrder[d];
+      const armor = paretoBySlot[sl][tuple[3 + d]];
+      armorIds[sl] = armor.id;
+      const snap = snapCache.get(armor.id);
+      for (const sk of snap.skills) {
+        if (relevantSet.has(sk.id)) rawMap[sk.id] = (rawMap[sk.id] || 0) + sk.level;
+      }
+    }
+    return { depth, armorIds, rawMap, slots, ub };
+  }
 
-  let bnbNodesExpanded = 0;
-  let prunedByBoundCount = 0;
+  function compactifyNode(node) {
+    const tuple = [node.depth, node.ub, node.slots];
+    for (let d = 0; d < node.depth; d++) {
+      const sl = slotOrder[d];
+      tuple.push(paretoIndexBySlot[sl].get(node.armorIds[sl]));
+    }
+    return tuple;
+  }
+
+  if (resumedFromCheckpoint) {
+    const cp = options.resumeCheckpoint;
+    priorDurationMs = cp.cumulativeDurationMs || 0;
+    evaluatedCount = cp.evaluatedCount || 0;
+    prunedByBoundCount = cp.prunedByBoundCount || 0;
+    bnbNodesExpanded = cp.bnbNodesExpanded || 0;
+    driftPrunedTotal = cp.prunedBreakdown?.byDriftBound || 0;
+
+    // Restore bestPool incumbents cleanly
+    for (const entry of cp.bestPool || []) {
+      const ev = evaluateBuild(catalog, { ...baseEvalCfg, armorIds: entry.armorIds, driftsmelts: entry.driftsmelts || [] });
+      recordCandidate({ armorIds: entry.armorIds, driftsmelts: entry.driftsmelts || [], score: objective(ev), evaluation: ev });
+    }
+    incumbent = [...bestPool.values()].sort(compareCandidatesDeterministic)[0] || null;
+    lowerBound = incumbent ? incumbent.score : (cp.lowerBound || 0);
+
+    // Idempotent fast-return if checkpoint is ALREADY provably optimal!
+    if (cp.searchCompleted && cp.isProvablyOptimal && cp.openNodes.length === 0) {
+      resumeCount = cp.resumeCount || 0;
+      lastResumedAt = cp.lastResumedAt || null;
+    } else {
+      resumeCount = (cp.resumeCount || 0) + 1;
+      lastResumedAt = new Date().toISOString();
+      for (const tuple of cp.openNodes) {
+        if (tuple[1] <= lowerBound + 1e-6) {
+          prunedByBoundCount += suffixSubtreeSize[tuple[0]];
+        } else {
+          heap.push(hydrateNodeFromCompact(tuple));
+        }
+      }
+    }
+  } else {
+    // 3. Fast Warm-Start Incumbent: Pareto Beam + Genuine 1-Slot & 2-Slot Pairwise Local Refinement!
+    const BEAM_WIDTH = 75;
+    const neutralBySlot = {};
+    for (const slot of SLOT_ORDER) {
+      const neutral = paretoBySlot[slot].find((a) => !snapCache.get(a.id).skills.some((sk) => relevantSet.has(sk.id)));
+      neutralBySlot[slot] = (neutral || paretoBySlot[slot][paretoBySlot[slot].length - 1]).id;
+    }
+
+    let beam = [{ armorIds: {}, score: 0 }];
+    for (const slot of slotOrder) {
+      const nextBeam = [];
+      for (const partial of beam) {
+        for (const armor of paretoBySlot[slot]) {
+          const armorIds = { ...partial.armorIds, [slot]: armor.id };
+          const fullIds = { ...neutralBySlot, ...armorIds };
+          const ev = evaluateBuild(catalog, { ...baseEvalCfg, armorIds: fullIds, driftsmelts: userDriftsmelts, _fast: true });
+          evaluatedCount++;
+          nextBeam.push({ armorIds, score: objective(ev) });
+        }
+      }
+      nextBeam.sort((a, b) => b.score - a.score);
+      beam = nextBeam.slice(0, BEAM_WIDTH);
+    }
+
+    for (const b of beam.slice(0, 12)) {
+      recordCandidate(evalComplete(b.armorIds, autoDriftsmelt));
+    }
+
+    const sortedSeeds = [...bestPool.values()].sort(compareCandidatesDeterministic);
+    if (sortedSeeds.length) {
+      let cur = sortedSeeds[0];
+      for (let pass = 0; pass < 2; pass++) {
+        let improved = false;
+        for (const slot of slotOrder) {
+          if (!autoDriftsmelt) {
+            for (const alt of paretoBySlot[slot]) {
+              if (alt.id === cur.armorIds[slot]) continue;
+              const cand = evalComplete({ ...cur.armorIds, [slot]: alt.id }, false);
+              recordCandidate(cand);
+              if (cand.score > cur.score + 1e-6) { cur = cand; improved = true; }
+            }
+          } else {
+            const rankedAlts = paretoBySlot[slot]
+              .filter((alt) => alt.id !== cur.armorIds[slot])
+              .map((alt) => ({ alt, quick: evalComplete({ ...cur.armorIds, [slot]: alt.id }, false).score }))
+              .sort((x, y) => y.quick - x.quick)
+              .slice(0, 8);
+            for (const { alt } of rankedAlts) {
+              const cand = evalComplete({ ...cur.armorIds, [slot]: alt.id }, true);
+              recordCandidate(cand);
+              if (cand.score > cur.score + 1e-6) { cur = cand; improved = true; }
+            }
+          }
+        }
+        if (!improved) break;
+      }
+      const top6BySlot = {};
+      for (const slot of slotOrder) {
+        top6BySlot[slot] = [...paretoBySlot[slot]]
+          .map((a) => ({ a, sc: evalComplete({ ...cur.armorIds, [slot]: a.id }, false).score }))
+          .sort((x, y) => y.sc - x.sc)
+          .slice(0, 6)
+          .map((x) => x.a);
+      }
+      const twoSlotPromising = [];
+      for (let s1 = 0; s1 < 5; s1++) {
+        for (let s2 = s1 + 1; s2 < 5; s2++) {
+          const slot1 = slotOrder[s1];
+          const slot2 = slotOrder[s2];
+          for (const a1 of top6BySlot[slot1]) {
+            for (const a2 of top6BySlot[slot2]) {
+              if (a1.id === cur.armorIds[slot1] && a2.id === cur.armorIds[slot2]) continue;
+              const testIds = { ...cur.armorIds, [slot1]: a1.id, [slot2]: a2.id };
+              const quick = evalComplete(testIds, false);
+              if (!autoDriftsmelt) {
+                recordCandidate(quick);
+                if (quick.score > cur.score + 1e-6) cur = quick;
+              } else {
+                twoSlotPromising.push(quick);
+              }
+            }
+          }
+        }
+      }
+      if (autoDriftsmelt && twoSlotPromising.length) {
+        twoSlotPromising.sort((a, b) => b.score - a.score);
+        for (const p of twoSlotPromising.slice(0, 12)) {
+          const full = evalComplete(p.armorIds, true);
+          recordCandidate(full);
+          if (full.score > cur.score + 1e-6) cur = full;
+        }
+      }
+    }
+
+    incumbent = [...bestPool.values()].sort(compareCandidatesDeterministic)[0];
+    lowerBound = incumbent ? incumbent.score : 0;
+
+    if (onProgress) {
+      onProgress({
+        phase: 'warm_start',
+        evaluatedCount,
+        prunedByBoundCount: 0,
+        openNodeCount: 1,
+        lowerBound: Math.round(lowerBound),
+        upperBound: null,
+        optimalityGapPct: null,
+        elapsedMs: Math.round(performance.now() - t0),
+        cumulativeDurationMs: Math.round(priorDurationMs + (performance.now() - t0)),
+        resumeCount,
+        interimTop3: [...bestPool.values()].sort(compareCandidatesDeterministic).slice(0, 3),
+      });
+    }
+
+    const rootUb = computeArmorSuffixUpperBound(
+      catalog, weapon, weaponSnap, baseEvalCfg, objective,
+      weaponBaseMap, 0, 0, suffixMax, suffixMaxSlots, bucketCaps, autoDriftsmelt, relevantDriftSkills, ubMemo
+    );
+    heap.push({ depth: 0, armorIds: {}, rawMap: weaponBaseMap, slots: 0, ub: rootUb });
+  }
+
+  // 4. BEST-FIRST (MAX-UB) RESUMABLE EXACT BRANCH-AND-BOUND OVER ALL PARETO SLOTS!
+  let nodesThisRun = 0;
   let terminationReason = TERMINATION_REASONS.PROVEN_OPTIMAL;
   const tBnb0 = performance.now();
 
@@ -1198,11 +1419,15 @@ export function optimizeBuilds(catalog, options) {
       break;
     }
 
+    if (shouldPause()) {
+      terminationReason = TERMINATION_REASONS.PAUSED;
+      break;
+    }
     if (shouldCancel()) {
       terminationReason = TERMINATION_REASONS.CANCELLED;
       break;
     }
-    if (bnbNodesExpanded >= maxBnbNodes) {
+    if (nodesThisRun >= maxBnbNodes) {
       terminationReason = TERMINATION_REASONS.NODE_LIMIT;
       break;
     }
@@ -1210,9 +1435,14 @@ export function optimizeBuilds(catalog, options) {
       terminationReason = TERMINATION_REASONS.TIME_LIMIT;
       break;
     }
+    if (heap.size >= maxOpenNodes) {
+      terminationReason = TERMINATION_REASONS.MEMORY_LIMIT;
+      break;
+    }
 
     const node = heap.pop();
     bnbNodesExpanded++;
+    nodesThisRun++;
 
     if (node.depth === 5) {
       const cand = evalComplete(node.armorIds, autoDriftsmelt);
@@ -1224,7 +1454,7 @@ export function optimizeBuilds(catalog, options) {
       continue;
     }
 
-    const slot = SLOT_ORDER[node.depth];
+    const slot = slotOrder[node.depth];
     const nextDepth = node.depth + 1;
 
     for (const armor of paretoBySlot[slot]) {
@@ -1246,7 +1476,7 @@ export function optimizeBuilds(catalog, options) {
         }
         const childUb = computeArmorSuffixUpperBound(
           catalog, weapon, weaponSnap, baseEvalCfg, objective,
-          nextMap, nextSlots, nextDepth, suffixMax, suffixMaxSlots, bucketCaps, autoDriftsmelt, relevantDriftSkills
+          nextMap, nextSlots, nextDepth, suffixMax, suffixMaxSlots, bucketCaps, autoDriftsmelt, relevantDriftSkills, ubMemo
         );
         if (childUb <= lowerBound + 1e-6) {
           prunedByBoundCount += suffixSubtreeSize[nextDepth];
@@ -1256,17 +1486,20 @@ export function optimizeBuilds(catalog, options) {
       }
     }
 
-    if (onProgress && bnbNodesExpanded % 150 === 0) {
+    if (onProgress && nodesThisRun % 150 === 0) {
       const curUb = heap.size > 0 ? Math.max(lowerBound, heap.peek().ub) : lowerBound;
-      const curGap = computeOptimalityGapPct(Math.round(lowerBound), Math.round(curUb));
+      const curGap = computeOptimalityGapPct(Math.round(lowerBound), Math.ceil(curUb));
       onProgress({
         phase: 'bnb_searching',
         evaluatedCount,
         prunedByBoundCount,
+        openNodeCount: heap.size,
         lowerBound: Math.round(lowerBound),
-        upperBound: Math.round(curUb),
+        upperBound: Math.ceil(curUb),
         optimalityGapPct: curGap,
         elapsedMs: Math.round(performance.now() - t0),
+        cumulativeDurationMs: Math.round(priorDurationMs + (performance.now() - t0)),
+        resumeCount,
       });
     }
   }
@@ -1278,18 +1511,21 @@ export function optimizeBuilds(catalog, options) {
   const optimalityGapPct = searchCompleted ? 0 : computeOptimalityGapPct(roundedLB, roundedUB);
   const isProvablyOptimal = searchCompleted && roundedLB === roundedUB && optimalityGapPct === 0;
   const cancelled = !searchCompleted;
+  const nowIsoFull = new Date().toISOString();
 
-  const strategy = isProvablyOptimal ? 'PARETO_BNB_EXACT' : 'PARETO_BNB_BOUNDED';
+  const strategy = isProvablyOptimal ? 'PARETO_BNB_EXACT' : 'PARETO_BNB_RESUMABLE';
 
   const proofLabelDe = isProvablyOptimal
-    ? 'Mathematisch optimal innerhalb des dokumentierten Suchraums (Pareto + B&B, Lücke 0,00 %)'
-    : `Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen (${terminationReason}, Lücke ≤ ${optimalityGapPct !== null ? optimalityGapPct.toFixed(2) : '?'} %)`;
+    ? 'Mathematisch optimal innerhalb des dokumentierten Suchraums und der verwendeten Berechnungsbedingungen.'
+    : `Bestes bisher gefundenes Ergebnis – Optimalität noch nicht nachgewiesen (${terminationReason}, Lücke ≤ ${optimalityGapPct !== null ? optimalityGapPct.toFixed(2) : '?'} %).`;
 
   const top3 = [...bestPool.values()]
     .sort(compareCandidatesDeterministic)
     .slice(0, 3);
 
   const elapsedMs = Math.round(performance.now() - t0);
+  const cumulativeDurationMs = priorDurationMs + elapsedMs;
+
   const searchMeta = {
     strategy,
     searchCompleted,
@@ -1299,15 +1535,78 @@ export function optimizeBuilds(catalog, options) {
     rawSpace,
     paretoSpace,
     paretoCounts,
+    slotOrder,
     evaluatedCount,
     prunedByBoundCount,
     bnbNodesExpanded,
+    openNodeCount: heap.size,
     lowerBound: roundedLB,
     upperBound: roundedUB,
     optimalityGapPct,
     cancelled,
     elapsedMs,
+    cumulativeDurationMs,
+    resumeCount,
+    resumedFromCheckpoint,
+    checkpointRejectedReason,
+    lastCheckpointAt: nowIsoFull,
+    lastResumedAt,
   };
+
+  // Serialize lossless resumable checkpoint (zero open nodes dropped!)
+  let checkpoint = null;
+  if (options.returnCheckpoint !== false) {
+    const compactOpenNodes = heap.a.map(compactifyNode);
+    checkpoint = createCheckpointPayload({
+      buildId,
+      weaponId: weapon.id,
+      mode,
+      catalogVersion: catalog.meta?.updatedAt || null,
+      combatConditions: {
+        weaponGrade,
+        armorGrade,
+        targetMonsterId,
+        requiredSkills,
+        autoDriftsmelt,
+        driftsmelts: userDriftsmelts,
+        styleAttackBonus: options.styleAttackBonus || 0,
+        styleElementBonus: options.styleElementBonus || 0,
+        styleAffinityBonus: options.styleAffinityBonus || 0,
+        customConditions,
+      },
+      configHash,
+      searchStrategy: strategy,
+      slotOrder,
+      paretoIdsBySlot,
+      paretoCounts,
+      rawSpace,
+      paretoSpace,
+      openNodes: compactOpenNodes,
+      lowerBound: roundedLB,
+      upperBound: roundedUB,
+      optimalityGapPct,
+      bestPool: top3.map((c) => ({
+        armorIds: c.armorIds,
+        driftsmelts: c.driftsmelts,
+        score: c.score,
+      })),
+      evaluatedCount,
+      prunedByBoundCount,
+      prunedBreakdown: {
+        byPareto: rawSpace - paretoSpace,
+        byArmorBound: prunedByBoundCount,
+        byDriftBound: driftPrunedTotal,
+      },
+      bnbNodesExpanded,
+      cumulativeDurationMs,
+      resumeCount,
+      lastCheckpointAt: nowIsoFull,
+      lastResumedAt,
+      terminationReason,
+      searchCompleted,
+      isProvablyOptimal,
+    });
+  }
 
   const best = top3[0];
   const results = top3.map((entry, idx) => {
@@ -1332,6 +1631,7 @@ export function optimizeBuilds(catalog, options) {
   });
 
   results.searchMeta = searchMeta;
+  results.checkpoint = checkpoint;
   return results;
 }
 

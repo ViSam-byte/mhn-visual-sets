@@ -1,0 +1,114 @@
+{
+  "generatedAt": "2026-12-26T03:02:12.882Z",
+  "catalogVersion": "2026-12-26",
+  "engineVersion": "5.0.0",
+  "optimizerVersion": "5.0.0",
+  "checkpointSchemaVersion": "5.0.0",
+  "totalBuilds": 124,
+  "statusCounts": {
+    "TEILWEISE_GEPRUEFT": 110,
+    "RECHNERISCH_OPTIMAL": 14
+  },
+  "terminationCounts": {
+    "TIME_LIMIT": 110,
+    "PROVEN_OPTIMAL": 14
+  },
+  "provablyOptimalCount": 14,
+  "partiallyVerifiedCount": 110,
+  "externallyValidatedCount": 0,
+  "communityConfirmedCount": 0,
+  "outdatedOrUncheckedCount": 0,
+  "resumedBuildsCount": 115,
+  "completedSearchesCount": 14,
+  "improvedLowerBoundsVsPrev": 0,
+  "reducedUpperBoundsVsPrev": 115,
+  "cumulativeComputeMs": 958500,
+  "lastRunWallClockMs": 58874,
+  "optimalityGapStats": {
+    "minPct": 0,
+    "medianPct": 62.7,
+    "avgPct": 55.61,
+    "maxPct": 84.52
+  },
+  "phase4BaselineGapStats": {
+    "minPct": 0,
+    "medianPct": 72.72,
+    "avgPct": 61.16,
+    "maxPct": 85.51
+  },
+  "phase4BaselineOptimalCount": 10,
+  "byMode": {
+    "REAL_DPS": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 24.93,
+      "avgGapPct": 51.12,
+      "maxGapPct": 66.34
+    },
+    "ENDGAME": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 73.29,
+      "avgGapPct": 76.77,
+      "maxGapPct": 82.31
+    },
+    "ELEMENT_META": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 50.02,
+      "avgGapPct": 67.4,
+      "maxGapPct": 80.19
+    },
+    "MAX_DPS": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 54.06,
+      "avgGapPct": 71.6,
+      "maxGapPct": 84.37
+    },
+    "RAW_META": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 30.25,
+      "avgGapPct": 49.79,
+      "maxGapPct": 68.63
+    },
+    "STATUS_META": {
+      "count": 12,
+      "optimal": 0,
+      "partial": 12,
+      "minGapPct": 45.03,
+      "avgGapPct": 61.26,
+      "maxGapPct": 67.86
+    },
+    "COMFORT": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 57.38,
+      "avgGapPct": 70.07,
+      "maxGapPct": 84.52
+    },
+    "FARM": {
+      "count": 14,
+      "optimal": 0,
+      "partial": 14,
+      "minGapPct": 39.27,
+      "avgGapPct": 53.32,
+      "maxGapPct": 72.59
+    },
+    "BEGINNER": {
+      "count": 14,
+      "optimal": 14,
+      "partial": 0,
+      "minGapPct": 0,
+      "avgGapPct": 0,
+      "maxGapPct": 0
+    }
+  }
+}

@@ -103,6 +103,8 @@
         <div class="chip-strip" id="verificationFilterStrip" role="tablist"></div>
       </div>
 
+      <div id="buildsGlobalSummary" class="global-stats-bar" aria-live="polite"></div>
+
       <div id="buildsGrid" class="builds-list" aria-live="polite">
         <div class="loading-state">Lade geprüfte Monster Hunter Now Sets &amp; Schadensdaten…</div>
       </div>
@@ -119,11 +121,12 @@
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <select id="optSearchBudget" class="sort-select" aria-label="Suchtiefe">
-                <option value="fast">Schnell (~0,5 s)</option>
-                <option value="deep" selected>Gründlich (~2 s)</option>
-                <option value="exact">Tief / Exakt (bis 8 s)</option>
+                <option value="fast">Schnell (~0,8 s / Slice)</option>
+                <option value="deep" selected>Gründlich (~2,5 s / Slice)</option>
+                <option value="exact">Tief / Exakt (bis 10 s / Slice)</option>
               </select>
               <button type="button" id="runOptimizerBtn" class="btn-primary">⚡ Top 3 Builds berechnen</button>
+              <button type="button" id="resumeOptimizerBtn" class="btn-secondary hidden" title="Gespeicherten Checkpoint nahtlos fortsetzen">▶ Suche fortsetzen</button>
             </div>
           </div>
 
@@ -249,9 +252,9 @@
         <div id="optProgressBox" class="opt-progress hidden" role="status" aria-live="polite">
           <div class="opt-progress-top">
             <span id="optProgressText">Branch-and-Bound Suche läuft…</span>
-            <button type="button" id="cancelOptimizerBtn" class="btn-ghost btn-sm">✕ Stoppen &amp; Bestwert übernehmen</button>
+            <button type="button" id="cancelOptimizerBtn" class="btn-ghost btn-sm">⏸ Pausieren &amp; Checkpoint sichern</button>
           </div>
-          <div class="opt-progress-bar"><div class="opt-progress-fill" id="optProgressFill"></div></div>
+          <div class="field-hint" id="optProgressSub" style="margin-top:4px">Offene Suchknoten und Schranken werden verlustfrei als Checkpoint zwischengespeichert.</div>
         </div>
 
         <div id="optimizerResults" class="builds-list" aria-live="polite"></div>
@@ -303,14 +306,14 @@
         <div class="source-grid" id="sourcesGrid"></div>
 
         <div class="info-box">
-          <h3>Verifikationssystem &amp; Qualitätskennzeichnung (Phase 4)</h3>
+          <h3>Live-Gesamtübersicht &amp; Verifikationssystem (Phase 5)</h3>
           <ul class="method-list">
             <li><strong>RECHNERISCH_OPTIMAL:</strong> Nur vergeben, wenn die Branch-and-Bound-Suche vollständig abgeschlossen wurde, untere und obere Schranke identisch sind und die Optimalitätslücke exakt <code>0,00 %</code> beträgt.</li>
-            <li><strong>TEILWEISE_GEPRUEFT:</strong> Automatisch gesetzt, sobald ein Zeit- oder Knotengrenzwert erreicht wurde. Die verbleibende Optimalitätslücke wird transparent ausgewiesen („Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.“).</li>
+            <li><strong>TEILWEISE_GEPRUEFT:</strong> Automatisch gesetzt, sobald ein Zeit-, Knoten- oder Speicherlimit greift oder pausiert wurde. Der Suchzustand bleibt als prüfsummengesicherter Checkpoint fortsetzbar („Bestes bisher gefundenes Ergebnis – Optimalität noch nicht nachgewiesen.“).</li>
             <li><strong>RECHNERISCH_GEPRUEFT:</strong> Vollständige Einzelbewertung mit der internen Engine ohne Konflikte, jedoch ohne globalen Optimalitätsbeweis.</li>
             <li><strong>EXTERN_VALIDIERT / COMMUNITY_BESTAETIGT:</strong> Nur zulässig mit konkretem Prüfdatensatz (Quelle, URL, Prüfdatum, geprüfte Werte). Keine automatische S- oder S+-META-Vergabe ohne unabhängigen Nachweis.</li>
           </ul>
-          <div id="phase4AuditSummary" class="sync-log" style="margin-top:10px">Lade Audit-Statistik…</div>
+          <div id="phase4AuditSummary" style="margin-top:10px">Lade Live-Statistik…</div>
         </div>
 
         <div class="info-box">

@@ -9,8 +9,8 @@
 
 import { SLOT_ORDER } from './engine.js';
 
-export const ENGINE_VERSION = '4.1.0';
-export const OPTIMIZER_VERSION = '4.1.0';
+export const ENGINE_VERSION = '5.0.0';
+export const OPTIMIZER_VERSION = '5.0.0';
 
 export const VALID_VERIFICATION_STATUSES = [
   'RECHNERISCH_OPTIMAL',
@@ -27,6 +27,8 @@ export const TERMINATION_REASONS = {
   EXHAUSTIVE_COMPLETE: 'EXHAUSTIVE_COMPLETE',
   TIME_LIMIT: 'TIME_LIMIT',
   NODE_LIMIT: 'NODE_LIMIT',
+  MEMORY_LIMIT: 'MEMORY_LIMIT',
+  PAUSED: 'PAUSED',
   CANCELLED: 'CANCELLED',
   FIXED_EVALUATION: 'FIXED_EVALUATION',
   NOT_RUN: 'NOT_RUN',
@@ -260,8 +262,8 @@ export function assessBuildVerification({
   } else if (verificationStatus === 'TEILWEISE_GEPRUEFT') {
     tagDe = `KANDIDAT · ${modeLabel.de.toUpperCase()}`;
     tagEn = `CANDIDATE · ${modeLabel.en.toUpperCase()}`;
-    certaintyStatementDe = 'Bestes bisher gefundenes Ergebnis – Optimalität nicht nachgewiesen.';
-    certaintyStatementEn = 'Best result found so far – optimality not proven.';
+    certaintyStatementDe = 'Bestes bisher gefundenes Ergebnis – Optimalität noch nicht nachgewiesen.';
+    certaintyStatementEn = 'Best result found so far – optimality not yet proven.';
   } else {
     tagDe = `GEPRÜFT · ${modeLabel.de.toUpperCase()}`;
     tagEn = `CHECKED · ${modeLabel.en.toUpperCase()}`;
@@ -294,7 +296,11 @@ export function assessBuildVerification({
     paretoSpace: hasSearch ? searchMeta.paretoSpace : null,
     evaluatedCount: hasSearch ? searchMeta.evaluatedCount : (hasEval ? 1 : 0),
     prunedByBoundCount: hasSearch ? (searchMeta.prunedByBoundCount ?? 0) : 0,
-    searchDurationMs: hasSearch ? (searchMeta.elapsedMs ?? null) : null,
+    openNodeCount: hasSearch ? (searchMeta.openNodeCount ?? 0) : 0,
+    searchDurationMs: hasSearch ? (searchMeta.cumulativeDurationMs ?? searchMeta.elapsedMs ?? null) : null,
+    resumeCount: hasSearch ? (searchMeta.resumeCount ?? 0) : 0,
+    lastCheckpointAt: hasSearch ? (searchMeta.lastCheckpointAt ?? null) : null,
+    lastResumedAt: hasSearch ? (searchMeta.lastResumedAt ?? null) : null,
     terminationReason,
     validationSources: concreteExternal,
     validationNotes,

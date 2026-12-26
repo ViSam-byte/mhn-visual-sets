@@ -395,6 +395,38 @@ select option { background: #111826; color: #f3f6fc; }
   color: var(--gold);
 }
 
+.global-stats-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 0.78rem;
+  color: var(--text-soft);
+}
+.global-stats-bar strong { color: var(--text); }
+.global-stats-bar .stat-pill-ok strong { color: var(--green); }
+.global-stats-bar .stat-pill-partial strong { color: #fcd34d; }
+
+.stats-grid-compact {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.stats-tile {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+.stats-tile .st-label { font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.stats-tile .st-val { font-size: 1.02rem; font-weight: 700; color: var(--text); margin-top: 2px; }
+
 .opt-progress {
   background: var(--bg-elev);
   border: 1px solid var(--gold-border);
