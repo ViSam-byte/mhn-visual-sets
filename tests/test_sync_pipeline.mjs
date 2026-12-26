@@ -237,6 +237,7 @@ try {
     assert.equal(opt.searchMeta.isProvablyOptimal, true);
     const ev = evaluateBuild(updatedCat, { weaponId: 'TESTWYVERN_LONGSWORD', armorIds: opt[0].armorIds, targetMonsterId: 'testwyvern' });
     assert.equal(ev.skillLevels.FIRE_ATTACK, 5);
+    assert.ok(ev.unmodeledSkills.some((u) => u.skillId === 'TEST_WYVERN_POWER'), 'Unmodeled new skill must be transparently flagged in engine.js!');
     const ver = assessBuildVerification({
       catalog: updatedCat, weaponId: 'TESTWYVERN_LONGSWORD', armorIds: opt[0].armorIds, mode: 'ELEMENT_META', evaluation: ev, searchMeta: opt.searchMeta,
     });
@@ -303,6 +304,40 @@ try {
     assert.equal(res.status, 0, `Recovery sync failed: ${res.stderr}`);
     const cat = JSON.parse(fs.readFileSync(path.join(dataDir, 'mhn-catalog.json'), 'utf8'));
     assert.equal(cat.meta.validationStatus, 'PASSED');
+  });
+
+  test('[SYNC-6] Modified existing entries (weapons/armors/monsters/skillsUpdated) and small legal removal (<15%) tracked cleanly', () => {
+    const modPages = JSON.parse(JSON.stringify(basePages));
+    // Modify an existing weapon's attack, an existing armor's defense, an existing monster's weakness, and remove 1 weapon
+    const wKeys = Object.keys(modPages['mhn_weapons_de.html'].weapons);
+    const modWid = wKeys[0];
+    const remWid = wKeys[wKeys.length - 1];
+    modPages['mhn_weapons_de.html'].weapons[modWid].grades.at(-1).levels[0].attack += 55;
+    delete modPages['mhn_weapons_de.html'].weapons[remWid];
+
+    const aKeys = Object.keys(modPages['mhn_armor_de.html'].armor);
+    modPages['mhn_armor_de.html'].armor[aKeys[0]].grades.at(-1).defense = [999];
+
+    const mKeys = Object.keys(modPages['mhn_armor_de.html'].monsters);
+    modPages['mhn_armor_de.html'].monsters[mKeys[0]].weakness = ['FIRE', 'ICE'];
+
+    const modFile = path.join(tmpRoot, 'mod_pages.json');
+    fs.writeFileSync(modFile, JSON.stringify(modPages), 'utf8');
+    const res = runSync(['--from-json', modFile, '--data-dir', dataDir, '--skip-if-unchanged']);
+    assert.equal(res.status, 0, `Modified sync failed: ${res.stderr}`);
+    const log = JSON.parse(fs.readFileSync(path.join(dataDir, 'sync-log.json'), 'utf8'));
+    assert.ok(log[0].diff.weaponsUpdated.includes(modWid), 'Updated weapon must appear in weaponsUpdated');
+    assert.ok(log[0].diff.weaponsRemoved.includes(remWid), 'Removed weapon must appear in weaponsRemoved');
+    assert.ok(log[0].diff.armorsUpdated.includes(aKeys[0]), 'Updated armor must appear in armorsUpdated');
+    assert.ok(log[0].diff.monstersUpdated.includes(mKeys[0]), 'Updated monster must appear in monstersUpdated');
+  });
+
+  test('[SYNC-7] Unreachable source / missing input directory aborts cleanly without altering last-good catalog', () => {
+    const catPath = path.join(dataDir, 'mhn-catalog.json');
+    const lastGood = fs.readFileSync(catPath, 'utf8');
+    const rMissing = runSync(['--from-dir', path.join(tmpRoot, 'does_not_exist'), '--data-dir', dataDir]);
+    assert.notEqual(rMissing.status, 0, 'Missing source directory must fail');
+    assert.equal(fs.readFileSync(catPath, 'utf8'), lastGood, 'Last good catalog must remain intact on unreachable source');
   });
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

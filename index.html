@@ -139,7 +139,7 @@
           <div class="opt-header-row">
             <div>
               <h2>Professioneller Build-Optimizer</h2>
-              <p class="muted-sm">Exaktes Pareto-Dominanz-Pruning + Best-First Branch-and-Bound + verlustfreie globale Driftsmelt-Optimierung über alle 375 Rüstungen.</p>
+              <p class="muted-sm">Exaktes Pareto-Dominanz-Pruning + Best-First Branch-and-Bound + verlustfreie globale Driftsmelt-Optimierung über alle <span id="optArmorTotal">375</span> Rüstungen.</p>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <select id="optSearchBudget" class="sort-select" aria-label="Suchtiefe">
@@ -165,7 +165,7 @@
             </div>
 
             <div class="opt-field opt-field-wide">
-              <label for="optWeapon">3. Konkrete Waffe (alle 775 verfügbar)</label>
+              <label for="optWeapon">3. Konkrete Waffe (alle <span id="optWeaponTotal">775</span> verfügbar)</label>
               <div class="opt-weapon-row">
                 <input type="search" id="optWeaponSearch" class="opt-search-input" placeholder="Waffe filtern (z. B. Amatsu, Silber, Eis)…" aria-label="Waffenliste im Optimizer filtern" autocomplete="off" />
                 <select id="optWeapon"></select>
@@ -345,7 +345,7 @@
           <h3>Transparente Berechnungs- &amp; Bewertungsmethodik</h3>
           <ul class="method-list">
             <li><strong>Max DPS (Theoretisch):</strong> Alle bedingten Fähigkeiten (z. B. Heldentat, Wagemut, Verfolgung, Latente Kraft) bei 100 % Aktivierung &amp; optimaler Schwachstelle.</li>
-            <li><strong>Real-World DPS (Praxis):</strong> Realistische Aktivierungsraten (z. B. Salve waffenabhängig, Wagemut 58 %, Verfolgung 55 %, Heldentat 5 %), Nahkampf-Fixieren (Lock-On) für Schwachstellen-Trefferquote sowie echte Bogengewehr-Rückstoß-/Nachlade-Anforderungen aus den offiziellen Munitions-Specs.</li>
+            <li><strong>Modellierter Praxis-DPS (Modus 2):</strong> Dokumentiertes 75-s-Jagdmodell bei 80 % Ø LP (kein gemessener Spielwert): u. a. Salve waffenabhängig, Wagemut ab 18 s (76 %), Verfolgung ab 32 s (57 %), Heldentat im Praxis-Profil inaktiv (0 %, nur in Max-DPS bei ≤29 % LP aktiv), Nahkampf-Fixieren (Lock-On) für Schwachstellen-Quote sowie echte Bogengewehr-Rückstoß-/Nachlade-Anforderungen aus den offiziellen Munitions-Specs.</li>
             <li><strong>Erweiterte / Geheime Fähigkeiten:</strong> Werden erst ab Basis-Stufe 5 gewertet (z. B. Fortgeschrittener Feuerangriff erst ab Feuerangriff St. 5). Inaktive Geheimnisse werden sichtbar als Hinweis angezeigt und mit 0 gewertet.</li>
             <li><strong>Negative Affinität &amp; Kritische Wildheit:</strong> 30 % Chance pro Negativ-Crit auf 1,50× bis 2,50× Schaden statt 0,75× (gemäß MHNowCalc &amp; offiziellen Skill-Parametern).</li>
           </ul>

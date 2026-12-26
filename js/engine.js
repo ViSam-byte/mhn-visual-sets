@@ -1092,6 +1092,34 @@ function computeWithConditions(catalog, weapon, weaponSnap, agg, profile, specIn
 /**
  * Evaluate a build directly from an aggregated skill object (used by both evaluateBuild & exact B&B upper bounds).
  */
+export const MODELED_SKILL_IDS = new Set([
+  'BURST', 'BURST_SECRET', 'OFFENSIVE_GUARD', 'HEROICS', 'RESENTMENT', 'BUILDUP_BOOST',
+  'HEAD_ON_FIGHT', 'MOVE_FORWARD_STRENGTHEN', 'ATTACK_BOOST', 'ATTACK_BOOST_SECRET',
+  'ENHANCEMENT_NORMAL_AMMO', 'MULTI_ATTACK_BOOST', 'ATTACK_UP_CRITICAL_DOWN', 'BRAVERY',
+  'PEAK_PERFORMANCE', 'RISING_TIDE', 'HELLFIRE_CLOAK', 'PARALYTIC_SURGE', 'POWERHOUSE',
+  'FIRE_ATTACK', 'WATER_ATTACK', 'THUNDER_ATTACK', 'ICE_ATTACK', 'DRAGON_ATTACK',
+  'FIRE_ATTACK_BOOST_SECRET', 'WATER_ATTACK_BOOST_SECRET', 'THUNDER_ATTACK_BOOST_SECRET',
+  'ICE_ATTACK_BOOST_SECRET', 'DRAGON_ATTACK_BOOST_SECRET',
+  'HIGH_PERFORMANCE_FIRE', 'HIGH_PERFORMANCE_WATER', 'HIGH_PERFORMANCE_THUNDER',
+  'HIGH_PERFORMANCE_ICE', 'HIGH_PERFORMANCE_DRAGON', 'HEALTH_BOOST',
+  'AMATSU_CONVERSION', 'NAMIELLE_WAVE', 'KIRIN_ROBE', 'KUSHALA_BLESS', 'VELKHANA_ARMOR', 'MALZENO_BLOOD',
+  'CHARGE_MASTER', 'BRUTAL_STRIKE', 'CRITICAL_EYE', 'WEAKNESS_EXPLOIT', 'LATENT_POWER',
+  'LATENT_POWER_SECRET', 'POWERHOUSE_CRITICAL', 'BLOODBLIGHT_CLOAK', 'CRITICAL_BOOST',
+  'CRITICAL_ELEMENT', 'BUBBLY_DANCE', 'RESUSCITATE', 'COALESCENCE', 'BREAK_ATTACK_BOOST',
+  'FIGHTING_SPIRIT', 'NERGIGANTE_GREED', 'DISABLE_PERFECT_EVADE', 'AMATSU_STORM_EDGE',
+  'SNEAK_ATTACK', 'PERFECT_EVADE_ATTACK_BOOST', 'BURST_DODGER', 'SP_UNDERCURRENT',
+  'POWER_BURST', 'JUST_CHARGE', 'SPECIAL_BOOST', 'SP_MOVE_BOOST_SECRET',
+  'CRITICAL_RANGE_BOOST', 'MORPH_BOOST', 'MORPH_ATTACK_BOOST', 'AIRBORNE', 'CHARGE_UP',
+  'LOCK_ON', 'LOCK_ON_ENHANCEMENT', 'PURSUIT_POISON', 'PURSUIT_PARALYSIS', 'PURSUIT_BLAST',
+  'SLEEP_ENHANCEMENT', 'POWER_PROLONGER', 'FOCUS', 'RECOIL_DOWN', 'RELOAD_SPEED',
+  'EVASIVE_RELOAD', 'SPARE_SHOT', 'ENDING_SHOT', 'ENHANCEMENT_SLICING_AMMO',
+  'ARTILLERY', 'ARTILLERY_SECRET', 'DIVINE_BLESSING', 'GUTS', 'EARPLUGS',
+  'EVADE_EXTENDER', 'ARTFUL_DODGER', 'GUARD', 'PARTBREAKER', 'PART_BREAKER_SECRET',
+  'PART_BREAK_SPECIAL_BOOST', 'POISON_ATTACK', 'PARALYSIS_ATTACK', 'SLEEP_ATTACK',
+  'BLAST_ATTACK', 'ABNORMAL_STATUS_ENHANCEMENT', 'TEOSTRA_BLESS', 'CHAMELEOS_POISON',
+  'SP_OVERDRIVE', 'AUTO_JUST_DODGE', 'PERFECT_EVADE_SP_CHARGE',
+]);
+
 export function evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, config) {
   const profile = WEAPON_PROFILES[weapon.category] || WEAPON_PROFILES.LONG_SWORD;
   const specInfo = config._specInfo || analyzeWeaponSpec(weapon);
@@ -1221,6 +1249,17 @@ export function evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, config
     statusScore = Math.round(realRes.totalDamage * (0.85 + buildupRatio * 0.25 + ssa * 0.18 + elderBonus * 0.35));
   }
 
+  // Transparently record any equipped offensive/new official skill not yet modeled in the DPS engine
+  const unmodeledSkills = config._fast
+    ? []
+    : Object.entries(L)
+        .filter(([skId, lvl]) => {
+          if (!lvl || MODELED_SKILL_IDS.has(skId)) return false;
+          const cat = catalog.skills?.[skId]?.category || '';
+          return cat !== 'DEFENCE_BOOST' && cat !== 'BATTLE_ACTION';
+        })
+        .map(([skId, lvl]) => ({ skillId: skId, level: lvl }));
+
   return {
     weaponId: weapon.id,
     weaponCategory: weapon.category,
@@ -1236,6 +1275,7 @@ export function evaluateAggregatedBuild(catalog, weapon, weaponSnap, agg, config
     appliedDriftsmelts: agg.appliedDriftsmelts,
     inactiveSecrets: agg.inactiveSecrets,
     blockedSkills: agg.blockedSkills,
+    unmodeledSkills,
     maxDps: maxRes,
     realDps: realRes,
     customDps: customRes,

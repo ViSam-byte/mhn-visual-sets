@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 /**
- * MHN Visual Sets — Phase 6 Real Headless Chrome Navigation & 7-Viewport Responsive Test Suite
+ * MHN Visual Sets — Phase 7 Real Headless Chrome Navigation, UI, E2E & Responsive Test Suite
  *
  * Zero external dependencies! Uses Node built-in `http` + `WebSocket` + local Google Chrome CDP to test:
- *  6.1 Horizontal Desktop Navigation:
+ *  7.1 Horizontal Desktop Navigation:
  *      - Native horizontal scroll overflow (`scrollWidth > clientWidth`)
- *      - Visible Left/Right arrow buttons (`‹` / `›`) & boundary disabled states
+ *      - Visible Left/Right arrow buttons (`‹` / `›`), non-overlapping geometry & boundary disabled states
  *      - Real Mouse Drag-to-Scroll (`mousePressed` -> `mouseMoved` -> `mouseReleased`)
+ *      - Drag stability when mouse leaves container vertically (window drag listeners + Pointer Capture)
  *      - Drag click-suppression (dragging over weapon chips MUST NOT accidentally switch weapon!)
  *      - Real Weapon Chip Click (switches weapon filter cleanly without losing scrollLeft!)
  *      - Real Keyboard Navigation (`ArrowRight`, `ArrowLeft`, `End`, `Home`, `Enter`) + roving tabindex
- *      - Optimizer Weapon Quick-Search & Filter Reset button
- *  6.2 Responsive Layout Verification across ALL 7 required viewports:
- *      1920x1080, 1440x900, 1280x800, 1024x768, 768x1024, 390x844, 360x800
+ *      - All 4 tabs, Damage Analysis Modal, Item Zoom Modal, Compare Modal, Update Status & Quick-Search
+ *  7.2 Responsive Layout Verification across ALL 8 required viewports:
+ *      1920x1080, 1440x900, 1280x800, 1024x768, 768x1024, 390x844, 375x812, 360x800
  *      - Zero full-page horizontal overflow (`scrollWidth <= innerWidth + 1`)
+ *      - Native mobile touch swipe without JS interference
+ *      - Full End-to-End new-content UI integration proof (Monster, Skill, Weapon, Armor)
  *      - Zero uncaught JS errors or console errors
  */
 
@@ -46,10 +49,15 @@ const MIME = {
   '.png': 'image/png',
 };
 
-function startStaticServer() {
+function startStaticServer(overrideCatalogJson = null) {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const cleanPath = (req.url || '/').split('?')[0];
+      if (overrideCatalogJson && cleanPath === '/data/mhn-catalog.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(overrideCatalogJson);
+        return;
+      }
       const rel = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
       const full = path.join(ROOT, rel);
       if (!full.startsWith(ROOT) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
@@ -143,15 +151,17 @@ const { server, url } = await startStaticServer();
 const cdpPort = 9222 + Math.floor(Math.random() * 500);
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mhn-chrome-test-'));
 
-const chrome = spawn(CHROME_BIN, [
+const chromeArgs = [
   '--headless=new',
   '--disable-gpu',
   '--no-first-run',
   '--no-default-browser-check',
   `--remote-debugging-port=${cdpPort}`,
   `--user-data-dir=${userDataDir}`,
+  ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
   'about:blank',
-], { stdio: 'ignore' });
+];
+const chrome = spawn(CHROME_BIN, chromeArgs, { stdio: 'ignore' });
 
 let cdp = null;
 try {
@@ -236,6 +246,36 @@ try {
     assert.equal(afterDrag.dragging, false, 'is-dragging class must clean up on mouse release');
   });
 
+  await test('[NAV-3B] Drag remains stable via Pointer Capture when mouse leaves container vertically & arrows never overlap chips', async () => {
+    const geom = await cdp.eval(`(() => {
+      const wrap = document.getElementById('weaponCategoryWrap');
+      const strip = document.getElementById('weaponCategoryStrip');
+      const prev = wrap.querySelector('[data-hscroll-prev]').getBoundingClientRect();
+      const next = wrap.querySelector('[data-hscroll-next]').getBoundingClientRect();
+      const sr = strip.getBoundingClientRect();
+      return { prevRight: prev.right, stripLeft: sr.left, stripRight: sr.right, nextLeft: next.left, x: sr.left + sr.width * 0.75, y: sr.top + sr.height * 0.5 };
+    })()`);
+    assert.ok(geom.prevRight <= geom.stripLeft + 1, `Prev arrow overlaps strip (${geom.prevRight} > ${geom.stripLeft})`);
+    assert.ok(geom.stripRight <= geom.nextLeft + 1, `Next arrow overlaps strip (${geom.stripRight} > ${geom.nextLeft})`);
+
+    await cdp.eval(`document.getElementById('weaponCategoryStrip').scrollLeft = 0`);
+    await sleep(60);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: geom.x, y: geom.y, button: 'left', clickCount: 1, buttons: 1 });
+    // Move mouse 120px BELOW the strip (outside container!) while dragging horizontally
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: geom.x - 40, y: geom.y + 40, button: 'left', buttons: 1 });
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: geom.x - 190, y: geom.y + 120, button: 'left', buttons: 1 });
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: geom.x - 190, y: geom.y + 120, button: 'left', clickCount: 1, buttons: 0 });
+    await sleep(100);
+
+    const st = await cdp.eval(`(() => {
+      const strip = document.getElementById('weaponCategoryStrip');
+      return { scrollLeft: strip.scrollLeft, dragging: strip.classList.contains('is-dragging'), active: strip.querySelector('.chip.active')?.dataset.cat };
+    })()`);
+    assert.ok(st.scrollLeft > 100, `Pointer capture drag outside container failed (${st.scrollLeft})`);
+    assert.equal(st.dragging, false, 'Drag state must release cleanly outside container');
+    assert.equal(st.active, 'ALL', 'Drag outside container must not switch weapon');
+  });
+
   await test('[NAV-4] Normal click on weapon chip selects weapon cleanly without resetting scrollLeft', async () => {
     const before = await cdp.eval(`(() => {
       const strip = document.getElementById('weaponCategoryStrip');
@@ -286,6 +326,52 @@ try {
     await sleep(120);
     const focusedHome = await cdp.eval(`document.activeElement?.dataset.cat`);
     assert.equal(focusedHome, 'ALL');
+
+    // ArrowRight -> Enter must actually select GREAT_SWORD!
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
+    await sleep(60);
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'char', text: '\r' });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await sleep(100);
+    const selectedAfterEnter = await cdp.eval(`document.querySelector('#weaponCategoryStrip .chip.active')?.dataset.cat`);
+    assert.equal(selectedAfterEnter, 'GREAT_SWORD', `Expected Enter to select GREAT_SWORD, got ${selectedAfterEnter}`);
+    await cdp.eval(`document.getElementById('resetFiltersBtn').click()`);
+    await sleep(80);
+  });
+
+  await test('[UI-MODALS] All 4 tabs, Damage Analysis Modal, Item Zoom Modal, Compare Modal & Update Status render cleanly', async () => {
+    // 1) Damage Analysis Modal
+    await cdp.eval(`document.querySelector('[data-analyze-key]').click()`);
+    await sleep(100);
+    const dmgOk = await cdp.eval(`!document.getElementById('itemModal').classList.contains('hidden') && document.getElementById('modalBody').textContent.includes('Berechnungsqualität')`);
+    assert.equal(dmgOk, true, 'Damage Analysis Modal must render 3-pillar verification card');
+    await cdp.eval(`document.querySelector('[data-close-modal]').click()`);
+    await sleep(60);
+
+    // 2) Compare 2 builds
+    await cdp.eval(`(() => { const btns = document.querySelectorAll('[data-compare-key]'); btns[0].click(); btns[1].click(); })()`);
+    await sleep(80);
+    await cdp.eval(`document.getElementById('openCompareBtn').click()`);
+    await sleep(100);
+    const cmpOk = await cdp.eval(`document.querySelectorAll('.compare-col').length === 2`);
+    assert.equal(cmpOk, true, 'Compare modal must render 2 side-by-side builds');
+    await cdp.eval(`document.querySelector('[data-close-modal]').click(); document.getElementById('clearCompareBtn').click();`);
+    await sleep(60);
+
+    // 3) Catalog tab & Item Zoom Modal
+    await cdp.eval(`document.querySelector('[data-tab="catalog"]').click()`);
+    await sleep(120);
+    const catCount = await cdp.eval(`document.querySelectorAll('#catalogGrid .gear-tile').length`);
+    assert.ok(catCount >= 20, `Catalog must render weapon tiles (got ${catCount})`);
+
+    // 4) Sources & Log tab -> real metadata-driven Update Status
+    await cdp.eval(`document.querySelector('[data-tab="sources"]').click()`);
+    await sleep(120);
+    const srcText = await cdp.eval(`document.getElementById('updateStatusCard').textContent + ' ' + document.getElementById('phase4AuditSummary').textContent`);
+    assert.ok(srcText.includes('PASSED') && srcText.includes('775') && srcText.includes('14'), 'Sources tab must show real validated counts & live 124-build stats');
+    await cdp.eval(`document.querySelector('[data-tab="builds"]').click()`);
+    await sleep(100);
   });
 
   await test('[NAV-6] Optimizer weapon quick-search narrows weapon dropdown cleanly', async () => {
@@ -319,6 +405,7 @@ try {
     [1024, 768, false],
     [768, 1024, true],
     [390, 844, true],
+    [375, 812, true],
     [360, 800, true],
   ];
 
@@ -342,6 +429,85 @@ try {
       assert.equal(metrics.chipCount, 15);
     });
   }
+
+  await test('[TOUCH-SWIPE] Mobile touch swipe scrolls weapon strip natively without JS interference', async () => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await sleep(120);
+    await cdp.eval(`document.getElementById('weaponCategoryStrip').scrollLeft = 0`);
+    const pt = await cdp.eval(`(() => {
+      const r = document.getElementById('weaponCategoryStrip').getBoundingClientRect();
+      return { x: Math.round(r.left + r.width * 0.75), y: Math.round(r.top + r.height * 0.5) };
+    })()`);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: pt.x, y: pt.y, id: 1 }] });
+    for (let s = 1; s <= 6; s++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: pt.x - s * 32, y: pt.y, id: 1 }] });
+      await sleep(15);
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(150);
+    const touchScroll = await cdp.eval(`document.getElementById('weaponCategoryStrip').scrollLeft`);
+    assert.ok(touchScroll > 40, `Touch swipe must scroll strip natively (got ${touchScroll})`);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  });
+
+  await test('[E2E-NEW-CONTENT] End-to-End UI proof: new Monster, Skill, Weapon & Armor appear in Optimizer, Catalog & dynamic counts', async () => {
+    const simCat = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/mhn-catalog.json'), 'utf8'));
+    simCat.monsters.testwyvern = { id: 'testwyvern', nameDe: 'Test-Wyvern', nameEn: 'Test Wyvern', iconUrl: '', weakness: ['FIRE'], element: ['ICE'], minGrade: 8, breakableParts: [] };
+    simCat.skills.TEST_WYVERN_POWER = { id: 'TEST_WYVERN_POWER', nameDe: 'Test-Wyvern-Kraft', nameEn: 'Test Wyvern Power', maxLevel: 3, category: 'ATTACK_BOOST', effects: [[50], [100], [180]] };
+    simCat.armors.TESTWYVERN_HEAD = {
+      id: 'TESTWYVERN_HEAD', slot: 'HEAD', nameDe: 'Test-Wyvern-Helm', nameEn: 'Test Wyvern Helm', seriesDe: 'Test-Wyvern', seriesEn: 'Test Wyvern',
+      monsterId: 'testwyvern', mImageUrl: '', fImageUrl: '', maxDefense: 160, driftsmeltSlots: 1, minGrade: 6,
+      skills: [{ id: 'FIRE_ATTACK', level: 3 }, { id: 'TEST_WYVERN_POWER', level: 1 }],
+      grades: { '8': { def: 160, slots: 1, skills: [{ id: 'FIRE_ATTACK', level: 3 }, { id: 'TEST_WYVERN_POWER', level: 1 }] } },
+    };
+    simCat.weapons.TESTWYVERN_LONGSWORD = {
+      id: 'TESTWYVERN_LONGSWORD', category: 'LONG_SWORD', element: 'FIRE', nameDe: 'Test-Wyvern-Klinge', nameEn: 'Test Wyvern Blade',
+      forgeNameDe: '', forgeNameEn: '', seriesDe: 'Test-Wyvern', seriesEn: 'Test Wyvern', monsterId: 'testwyvern', imageUrl: '',
+      attack: 2650, elementAttack: 1900, critical: 15, minGrade: 6, skills: [{ id: 'FIRE_ATTACK', level: 2 }],
+      grades: { '10': { atk: 2650, ele: 1900, crit: 15, skills: [{ id: 'FIRE_ATTACK', level: 2 }] } },
+      spec: null, styleCustomizable: true, styleSelectable: false,
+    };
+    simCat.meta.weaponCount = Object.keys(simCat.weapons).length;
+    simCat.meta.armorCount = Object.keys(simCat.armors).length;
+    simCat.meta.monsterCount = Object.keys(simCat.monsters).length;
+    simCat.meta.skillCount = Object.keys(simCat.skills).length;
+
+    const { server: simServer, url: simUrl } = await startStaticServer(JSON.stringify(simCat));
+    try {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await cdp.send('Page.navigate', { url: simUrl });
+      for (let i = 0; i < 60; i++) {
+        const ok = await cdp.eval(`document.getElementById('optWeaponTotal')?.textContent === '${simCat.meta.weaponCount}'`);
+        if (ok) break;
+        await sleep(120);
+      }
+      const uiState = await cdp.eval(`(() => {
+        document.querySelector('[data-tab="optimizer"]').click();
+        const hasMonster = [...document.getElementById('optMonster').options].some((o) => o.value === 'testwyvern');
+        const hasWeapon = [...document.getElementById('optWeapon').options].some((o) => o.value === 'TESTWYVERN_LONGSWORD');
+        document.querySelector('[data-tab="catalog"]').click();
+        const search = document.getElementById('catalogSearch');
+        search.value = 'Test-Wyvern';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        const foundInCatalog = document.getElementById('catalogGrid').textContent.includes('Test-Wyvern-Klinge');
+        return {
+          optWeaponTotal: document.getElementById('optWeaponTotal').textContent,
+          optArmorTotal: document.getElementById('optArmorTotal').textContent,
+          hasMonster,
+          hasWeapon,
+          foundInCatalog,
+        };
+      })()`);
+      assert.equal(uiState.optWeaponTotal, String(simCat.meta.weaponCount));
+      assert.equal(uiState.optArmorTotal, String(simCat.meta.armorCount));
+      assert.equal(uiState.hasMonster, true, 'New monster must appear in Optimizer monster dropdown');
+      assert.equal(uiState.hasWeapon, true, 'New weapon must appear in Optimizer weapon dropdown');
+      assert.equal(uiState.foundInCatalog, true, 'New weapon must be searchable in Visual Catalog UI');
+    } finally {
+      simServer.close();
+    }
+  });
 
   await test('[BROWSER-CLEAN] Zero uncaught runtime exceptions during full browser test session', async () => {
     assert.deepEqual(cdp.errors, [], `Uncaught browser exceptions: ${cdp.errors.join('; ')}`);

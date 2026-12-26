@@ -40,10 +40,10 @@ MHN Visual Sets aktualisiert offizielle Spielinhalte automatisch über [`.github
 ## Lokal starten, testen & offene Suchläufe fortsetzen (0 €)
 
 ```bash
-# 1. Alle automatisierten Testsuiten ausführen
-node tests/run_tests.mjs           # Optimizer, 25x Admissibility-Fuzz, Checkpoints, 124 Builds, UI-Integrität
-node tests/test_sync_pipeline.mjs  # Auto-Sync, Validierung, Idempotenz, Fehlerschutz & Integration neuer Inhalte
-node tests/test_browser_ui.mjs     # Echte Headless-Chrome-Tests: Drag-to-Scroll, Pfeile, Tastatur & 7 Viewports
+# 1. Alle automatisierten Testsuiten ausführen (37 Tests gesamt)
+node tests/run_tests.mjs           # 11 Tests: Optimizer, 25x Admissibility-Fuzz, Checkpoints, 124 Builds, UI-Integrität
+node tests/test_sync_pipeline.mjs  # 7 Tests: Auto-Sync, Validierung, Idempotenz, Modifikation/Entfernung, Offline-Schutz & Integration
+node tests/test_browser_ui.mjs     # 19 Tests: Echte Headless-Chrome-Tests: Drag-to-Scroll, Pfeile, Tastatur, Touch, 8 Viewports & E2E-Neuinhalt
 
 # 2. Offizielle Daten lokal abgleichen & offene Builds fortsetzen
 python3 scripts/sync_official_data.py --fetch --skip-if-unchanged
@@ -57,7 +57,7 @@ python3 -m http.server 8080
 
 ## Dokumentation & Quellen
 
-- **Audit-Berichte:** [docs/PHASE6-AUDIT.md](./docs/PHASE6-AUDIT.md) · [docs/PHASE5-AUDIT.md](./docs/PHASE5-AUDIT.md) · [docs/PHASE4-AUDIT.md](./docs/PHASE4-AUDIT.md)
+- **Audit-Berichte:** [docs/PHASE7-AUDIT.md](./docs/PHASE7-AUDIT.md) · [docs/PHASE6-AUDIT.md](./docs/PHASE6-AUDIT.md) · [docs/PHASE5-AUDIT.md](./docs/PHASE5-AUDIT.md) · [docs/PHASE4-AUDIT.md](./docs/PHASE4-AUDIT.md)
 - **Offizielle Ausrüstung, Bilder, Skill-Effekte & Specs:** [monsterhunternow.com](https://monsterhunternow.com/de/weapons)
 - **Schadensformeln & Vergleichslogik:** [mhnowcalc.com](https://mhnowcalc.com/)
 - **Katalog- & Optimizer-Referenz:** [mhn.quest](https://mhn.quest/)

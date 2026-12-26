@@ -1045,6 +1045,7 @@ function openDamageModal(buildKey) {
   const warningsHtml = [
     ...ev.inactiveSecrets.map((s) => `⚠ Inaktives Geheimnis: <strong>${esc(getSkillName(s.skillId))}</strong> benötigt <strong>${esc(getSkillName(s.requiresSkillId))} St. ${s.requiredLevel}</strong> (aktuell St. ${s.actualLevel}) → Bonus = 0.`),
     ...ev.realDps.warnings.map((msg) => `⚠ ${esc(msg)}`),
+    ...(ev.unmodeledSkills || []).map((u) => `ℹ Nicht modellierter Offensiv-/Neu-Skill: <strong>${esc(getSkillName(u.skillId))} St. ${u.level}</strong> (im Katalog enthalten, in der Schadensformel aktuell transparent mit 0 gewertet).`),
   ];
 
   const altsHtml = (b.alternatives || []).length
@@ -1188,8 +1189,11 @@ function toggleCompare(key) {
     state.compareList.push({ key, build: b });
   }
   renderCompareTray();
-  if (state.tab === 'builds') renderBuilds();
-  if (state.tab === 'optimizer' && state.optLastResults.length) runOptimizerUI();
+  document.querySelectorAll('[data-compare-key]').forEach((btn) => {
+    const active = state.compareList.some((x) => x.key === btn.dataset.compareKey);
+    btn.classList.toggle('active', active);
+    btn.textContent = active ? '⚖️ Im Vergleich' : '⚖️ Vergleich';
+  });
 }
 
 function renderCompareTray() {
@@ -1388,7 +1392,7 @@ function populateCatalogFilters() {
     (state.lang === 'en' ? a.nameEn : a.nameDe).localeCompare(state.lang === 'en' ? b.nameEn : b.nameDe, 'de')
   );
   monSel.innerHTML = [
-    `<option value="ALL">${state.lang === 'en' ? 'All 73 Monsters' : 'Alle 73 Monster'}</option>`,
+    `<option value="ALL">${state.lang === 'en' ? `All ${monstersSorted.length} Monsters` : `Alle ${monstersSorted.length} Monster`}</option>`,
     ...monstersSorted.map((m) => `<option value="${esc(m.id)}">${esc(state.lang === 'en' ? m.nameEn : m.nameDe)}</option>`),
   ].join('');
   monSel.value = state.catalogMonster;
@@ -1886,6 +1890,10 @@ async function init() {
     document.getElementById('tabCatalogCount').textContent = (meta.weaponCount + meta.armorCount).toLocaleString('de-DE');
     document.getElementById('countWeapons').textContent = meta.weaponCount;
     document.getElementById('countArmors').textContent = meta.armorCount;
+    const optWTotal = document.getElementById('optWeaponTotal');
+    const optATotal = document.getElementById('optArmorTotal');
+    if (optWTotal) optWTotal.textContent = meta.weaponCount;
+    if (optATotal) optATotal.textContent = meta.armorCount;
 
     renderWeaponCategoryStrip();
     renderModeFilterStrip();

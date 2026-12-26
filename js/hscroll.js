@@ -89,6 +89,17 @@ export function initHorizontalNav(wrapperEl, options = {}) {
   if (nextBtn) nextBtn.addEventListener('click', onNextClick);
 
   // --- Mouse Drag-to-Scroll via Pointer Events (leaves touch/pen 100% native!) ---
+  const attachWindowDragListeners = () => {
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+  };
+  const detachWindowDragListeners = () => {
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', endDrag);
+    window.removeEventListener('pointercancel', endDrag);
+  };
+
   const onPointerDown = (e) => {
     if (e.pointerType !== 'mouse' || e.button !== 0) return;
     // Do not hijack dragging when the user clicks directly on the native scrollbar track!
@@ -101,6 +112,7 @@ export function initHorizontalNav(wrapperEl, options = {}) {
     startScrollLeft = scroller.scrollLeft;
     didDrag = false;
     suppressClick = false;
+    attachWindowDragListeners();
   };
 
   const onPointerMove = (e) => {
@@ -115,7 +127,7 @@ export function initHorizontalNav(wrapperEl, options = {}) {
       try {
         scroller.setPointerCapture(pointerId);
       } catch {
-        // Ignore if pointer already released
+        // Ignore if pointer already moved outside element; window listener continues tracking cleanly!
       }
     }
 
@@ -127,6 +139,7 @@ export function initHorizontalNav(wrapperEl, options = {}) {
   const endDrag = (e) => {
     if (!pointerActive || (e && e.pointerId !== pointerId)) return;
     pointerActive = false;
+    detachWindowDragListeners();
     if (didDrag) {
       scroller.classList.remove('is-dragging');
       try {
@@ -198,9 +211,6 @@ export function initHorizontalNav(wrapperEl, options = {}) {
   };
 
   scroller.addEventListener('pointerdown', onPointerDown);
-  scroller.addEventListener('pointermove', onPointerMove);
-  scroller.addEventListener('pointerup', endDrag);
-  scroller.addEventListener('pointercancel', endDrag);
   scroller.addEventListener('lostpointercapture', endDrag);
   scroller.addEventListener('click', onClickCapture, true);
   scroller.addEventListener('wheel', onWheel, { passive: false });
@@ -221,12 +231,10 @@ export function initHorizontalNav(wrapperEl, options = {}) {
   return {
     update,
     destroy() {
+      detachWindowDragListeners();
       if (prevBtn) prevBtn.removeEventListener('click', onPrevClick);
       if (nextBtn) nextBtn.removeEventListener('click', onNextClick);
       scroller.removeEventListener('pointerdown', onPointerDown);
-      scroller.removeEventListener('pointermove', onPointerMove);
-      scroller.removeEventListener('pointerup', endDrag);
-      scroller.removeEventListener('pointercancel', endDrag);
       scroller.removeEventListener('lostpointercapture', endDrag);
       scroller.removeEventListener('click', onClickCapture, true);
       scroller.removeEventListener('wheel', onWheel);

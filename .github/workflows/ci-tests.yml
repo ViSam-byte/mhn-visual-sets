@@ -46,3 +46,6 @@ jobs:
 
       - name: Run Data Sync Validation, Idempotency & New-Content Integration Tests
         run: node tests/test_sync_pipeline.mjs
+
+      - name: Run Real Headless Chrome Navigation, Responsive & E2E Browser Tests
+        run: node tests/test_browser_ui.mjs
