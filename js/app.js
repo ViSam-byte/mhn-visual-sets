@@ -70,6 +70,9 @@ const state = {
   optDriftMode: 'none',
   optCustomDrifts: ['', '', '', '', ''],
   optLastResults: [],
+  optWorker: null,
+  optRunSeq: 0,
+  optInterimResults: null,
   // Compare tray (up to 3 build snapshots)
   compareList: [],
   // Catalog filters
@@ -229,6 +232,10 @@ function renderBuildCard(b, opts = {}) {
   b._eval = ev;
 
   const verLabel = VERIFICATION_LABELS[b.verificationStatus || 'RECHNERISCH_GEPRUEFT']?.[state.lang === 'en' ? 'en' : 'de'] || '✓ Rechnerisch geprüft';
+  const isOptimal = b.verificationStatus === 'RECHNERISCH_OPTIMAL' || b.searchMeta?.isProvablyOptimal;
+  const gapSuffix = !isOptimal && typeof b.searchMeta?.optimalityGapPct === 'number'
+    ? ` (Lücke ≤ ${b.searchMeta.optimalityGapPct.toFixed(2)}%)`
+    : '';
   const inactiveSet = new Set(ev.inactiveSecrets.map((x) => x.skillId));
 
   const weaponTile = renderGearTile({
@@ -278,8 +285,9 @@ function renderBuildCard(b, opts = {}) {
               <span class="el-dot" style="background:${elMeta.color}"></span>
               ${esc(getElementLabel(b.element))}
             </span>
-            <span class="badge badge-verified">${esc(verLabel)}</span>
+            <span class="badge ${isOptimal ? 'badge-verified' : 'badge-approx'}">${esc(verLabel + gapSuffix)}</span>
             ${ev.inactiveSecrets.length ? `<span class="badge badge-warn">⚠ ${ev.inactiveSecrets.length} inakt. Geheimnis</span>` : ''}
+            ${ev.blockedSkills?.length ? `<span class="badge badge-warn">⚠ ${ev.blockedSkills.length} Skill-Konflikt</span>` : ''}
           </div>
           <h2 class="build-title">${esc(state.lang === 'en' ? b.titleEn : b.titleDe)}</h2>
           <p class="build-focus">${esc(state.lang === 'en' ? b.focusEn : b.focusDe)}</p>
@@ -536,8 +544,83 @@ function updateOptimizerHints() {
   document.getElementById('optModeHint').textContent = modeMeta ? (state.lang === 'en' ? modeMeta.descEn : modeMeta.descDe) : '';
 }
 
-function runOptimizerUI() {
+function renderOptimizerResults(top3, sm, ctx) {
   const out = document.getElementById('optimizerResults');
+  state.optLastResults = top3;
+  const w = state.catalog.weapons[ctx.weaponId];
+  const modeMeta = OPTIMIZATION_MODES[ctx.mode];
+
+  const gapText = typeof sm.optimalityGapPct === 'number' ? `${sm.optimalityGapPct.toFixed(2)} %` : 'nicht berechnet (abgebrochen)';
+  const gapBadge = sm.isProvablyOptimal
+    ? `<span class="badge badge-verified">✓ Nachweislich optimal · Lücke 0,00 %</span>`
+    : `<span class="badge badge-approx">≈ Näherung · Lücke ${typeof sm.optimalityGapPct === 'number' ? `≤ ${sm.optimalityGapPct.toFixed(2)} %` : 'offen (abgebrochen)'}</span>`;
+
+  const metaBanner = sm
+    ? `<div class="info-box" style="margin-top:0">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+          <h3 style="margin:0">Mathematische Suchdiagnostik</h3>
+          ${gapBadge}
+        </div>
+        <p>
+          <strong>Verfahren:</strong> ${esc(sm.proofLabelDe)} (${esc(sm.strategy)})<br/>
+          <strong>Roh-Suchraum:</strong> ${fmtNum(sm.rawSpace)} → <strong>Verlustfreier Pareto-Raum:</strong> ${fmtNum(sm.paretoSpace)} →
+          <strong>Bewertet:</strong> ${fmtNum(sm.evaluatedCount)} · <strong>Verlustfrei verworfen (B&amp;B):</strong> ${fmtNum(sm.prunedByBoundCount || 0)}<br/>
+          <strong>Untere Schranke (LB):</strong> ${fmtNum(sm.lowerBound)} · <strong>Obere Schranke (UB):</strong> ${sm.upperBound != null ? fmtNum(sm.upperBound) : '—'} ·
+          <strong>Optimalitätslücke:</strong> ${gapText} · <strong>Zeit:</strong> ${sm.elapsedMs} ms
+          ${ctx.useCustomCond ? ' · <strong>Modus 3 aktiv</strong>' : ''}
+        </p>
+      </div>`
+    : '';
+
+  const cardsHtml = top3
+    .map((res) => {
+      const ev = res.evaluation;
+      const key = `opt-${res.rank}-${w.id}-${ctx.mode}`;
+      const bObj = {
+        id: key,
+        registryKey: key,
+        titleDe: `#${res.rank} Optimum · ${w.nameDe}`,
+        titleEn: `#${res.rank} Optimal · ${w.nameEn}`,
+        tagDe: res.rank === 1 ? `#1 ${modeMeta.nameDe}` : `#${res.rank} Alternative`,
+        categoryMode: ctx.mode,
+        focusDe: `${sm.proofLabelDe} · Score: ${fmtNum(res.objectiveScore)}${res.rank > 1 ? ` (${res.diffRealPct}% Praxis-DPS vs #1)` : ''}`,
+        focusEn: `${sm.strategy} · Score: ${fmtNum(res.objectiveScore)}`,
+        weapon: w.id,
+        category: w.category,
+        element: w.element,
+        weaponGrade: ctx.weaponGrade,
+        armorGrade: ctx.armorGrade,
+        armor: res.armorIds,
+        driftsmelts: res.driftsmelts,
+        targetMonsterId: ctx.targetMonsterId,
+        styleAttackBonus: ctx.styleAttackBonus,
+        styleElementBonus: ctx.styleElementBonus,
+        styleAffinityBonus: ctx.styleAffinityBonus,
+        searchMeta: sm,
+        verificationStatus: sm.isProvablyOptimal ? 'RECHNERISCH_OPTIMAL' : 'RECHNERISCH_GEPRUEFT',
+        _eval: ev,
+      };
+      return renderBuildCard(bObj, { rank: res.rank, diffRealPct: res.diffRealPct });
+    })
+    .join('');
+
+  out.innerHTML = cardsHtml ? (metaBanner + cardsHtml) : `<div class="empty-state">Keine gültige Kombination für diese Einschränkungen gefunden.</div>`;
+}
+
+function ensureOptimizerWorker() {
+  if (typeof Worker === 'undefined') return null;
+  if (!state.optWorker) {
+    try {
+      state.optWorker = new Worker('./js/optimizer.worker.js', { type: 'module' });
+      state.optWorker.postMessage({ type: 'INIT', catalog: state.catalog });
+    } catch {
+      state.optWorker = null;
+    }
+  }
+  return state.optWorker;
+}
+
+function runOptimizerUI() {
   if (!state.optWeapon) return;
 
   const requiredSkills = {};
@@ -568,8 +651,11 @@ function runOptimizerUI() {
       }
     : null;
 
-  const t0 = performance.now();
-  const top3 = optimizeBuilds(state.catalog, {
+  const budget = document.getElementById('optSearchBudget')?.value || 'deep';
+  const maxBnbNodes = budget === 'fast' ? 1200 : budget === 'exact' ? 80000 : 12000;
+  const maxBnbMs = budget === 'fast' ? 450 : budget === 'exact' ? 8000 : 2000;
+
+  const ctx = {
     weaponId: state.optWeapon,
     mode: state.optMode,
     weaponGrade: Number(state.optWeaponGrade),
@@ -583,59 +669,52 @@ function runOptimizerUI() {
     styleElementBonus,
     styleAffinityBonus,
     customConditions,
-  });
-  const ms = Math.round(performance.now() - t0);
-  const sm = top3.searchMeta;
-  state.optLastResults = top3;
+    useCustomCond,
+    maxBnbNodes,
+    maxBnbMs,
+  };
 
-  const w = state.catalog.weapons[state.optWeapon];
-  const modeMeta = OPTIMIZATION_MODES[state.optMode];
+  const progressBox = document.getElementById('optProgressBox');
+  const progressText = document.getElementById('optProgressText');
+  const progressFill = document.getElementById('optProgressFill');
 
-  const metaBanner = sm
-    ? `<div class="info-box" style="margin-top:0">
-        <h3>Suchstrategie &amp; Transparenz</h3>
-        <p>
-          <strong>Verfahren:</strong> ${esc(sm.proofLabelDe)} (${esc(sm.strategy)}) ·
-          <strong>Roh-Suchraum:</strong> ${fmtNum(sm.rawSpace)} → <strong>Verlustfreier Pareto-Raum:</strong> ${fmtNum(sm.paretoSpace)} →
-          <strong>Geprüft:</strong> ${fmtNum(sm.evaluatedCount)} Kombinationen in <strong>${ms} ms</strong>
-          ${useCustomCond ? ' · <strong>Modus 3 (Eigene Bedingungen aktiv)</strong>' : ''}
-        </p>
-      </div>`
-    : '';
+  const worker = ensureOptimizerWorker();
+  if (!worker) {
+    // Fallback synchronous execution
+    const top3 = optimizeBuilds(state.catalog, ctx);
+    renderOptimizerResults(top3, top3.searchMeta, ctx);
+    return;
+  }
 
-  const cardsHtml = top3
-    .map((res) => {
-      const ev = res.evaluation;
-      const key = `opt-${res.rank}-${w.id}-${state.optMode}`;
-      const bObj = {
-        id: key,
-        registryKey: key,
-        titleDe: `#${res.rank} Optimum · ${w.nameDe}`,
-        titleEn: `#${res.rank} Optimal · ${w.nameEn}`,
-        tagDe: res.rank === 1 ? `#1 ${modeMeta.nameDe}` : `#${res.rank} Alternative`,
-        categoryMode: state.optMode,
-        focusDe: `${sm.proofLabelDe} · Ziel-Score: ${fmtNum(res.objectiveScore)}${res.rank > 1 ? ` (${res.diffRealPct}% Praxis-DPS vs #1)` : ' (Bestwert)'}`,
-        focusEn: `${sm.strategy} · Score: ${fmtNum(res.objectiveScore)}`,
-        weapon: w.id,
-        category: w.category,
-        element: w.element,
-        weaponGrade: Number(state.optWeaponGrade),
-        armorGrade: Number(state.optArmorGrade),
-        armor: res.armorIds,
-        driftsmelts: res.driftsmelts,
-        targetMonsterId: state.optMonster || null,
-        styleAttackBonus,
-        styleElementBonus,
-        styleAffinityBonus,
-        searchMeta: sm,
-        verificationStatus: sm.isProvablyOptimal ? 'RECHNERISCH_OPTIMAL' : 'RECHNERISCH_GEPRUEFT',
-        _eval: ev,
-      };
-      return renderBuildCard(bObj, { rank: res.rank, diffRealPct: res.diffRealPct });
-    })
-    .join('');
+  const runId = ++state.optRunSeq;
+  state.optInterimResults = null;
+  progressBox.classList.remove('hidden');
+  progressText.textContent = 'Starte verlustfreie Pareto-Dominanz & Branch-and-Bound Suche…';
+  progressFill.style.width = '18%';
 
-  out.innerHTML = cardsHtml ? (metaBanner + cardsHtml) : `<div class="empty-state">Keine gültige Kombination für diese Einschränkungen gefunden.</div>`;
+  worker.onmessage = (ev) => {
+    const msg = ev.data;
+    if (!msg || msg.runId !== state.optRunSeq) return;
+    if (msg.type === 'PROGRESS') {
+      const p = msg.progress;
+      const pct = Math.min(94, Math.max(20, Math.round((p.elapsedMs / maxBnbMs) * 100)));
+      progressFill.style.width = `${pct}%`;
+      if (p.phase === 'warm_start' && p.interimTop3?.length) {
+        state.optInterimResults = { top3: p.interimTop3, ctx };
+        progressText.textContent = `Zwischenergebnis (LB ${fmtNum(p.lowerBound)}) bereit · verfeinere Schranke (B&B)…`;
+      } else {
+        progressText.textContent = `B&B aktiv: ${fmtNum(p.evaluatedCount)} bewertet · ${fmtNum(p.prunedByBoundCount)} verworfen · LB ${fmtNum(p.lowerBound)} / UB ${fmtNum(p.upperBound)} (Lücke ≤ ${p.optimalityGapPct}%)`;
+      }
+    } else if (msg.type === 'DONE') {
+      progressBox.classList.add('hidden');
+      renderOptimizerResults(msg.results, msg.searchMeta, ctx);
+    } else if (msg.type === 'ERROR') {
+      progressBox.classList.add('hidden');
+      showToast('Optimizer-Fehler: ' + msg.error);
+    }
+  };
+
+  worker.postMessage({ type: 'RUN', runId, options: ctx });
 }
 
 // ==================== DAMAGE BREAKDOWN MODAL ====================
@@ -1286,6 +1365,41 @@ function bindEvents() {
     runOptimizerUI();
   });
   document.getElementById('runOptimizerBtn').addEventListener('click', runOptimizerUI);
+  document.getElementById('cancelOptimizerBtn')?.addEventListener('click', () => {
+    if (state.optWorker) {
+      state.optWorker.terminate();
+      state.optWorker = null;
+    }
+    state.optRunSeq++;
+    document.getElementById('optProgressBox').classList.add('hidden');
+    if (state.optInterimResults?.top3?.length) {
+      const { top3, ctx } = state.optInterimResults;
+      const mapped = top3.map((e, i) => ({
+        rank: i + 1,
+        weaponId: ctx.weaponId,
+        armorIds: e.armorIds,
+        driftsmelts: e.driftsmelts,
+        objectiveScore: Math.round(e.score),
+        diffRealPct: 0,
+        evaluation: e.evaluation,
+      }));
+      const sm = {
+        strategy: 'PARETO_BEAM_PLUS_2SLOT_CANCELLED',
+        isProvablyOptimal: false,
+        proofLabelDe: 'Abgebrochen (Zwischenergebnis aus Pareto-Beam + 2-Slot-Verfeinerung)',
+        rawSpace: 2373046875,
+        paretoSpace: 0,
+        evaluatedCount: 0,
+        prunedByBoundCount: 0,
+        lowerBound: mapped[0].objectiveScore,
+        upperBound: null,
+        optimalityGapPct: null,
+        elapsedMs: 0,
+      };
+      renderOptimizerResults(mapped, sm, ctx);
+      showToast('Suche gestoppt – Zwischenergebnis übernommen.');
+    }
+  });
 
   // Compare tray actions
   document.getElementById('compareTrayItems').addEventListener('click', (e) => {

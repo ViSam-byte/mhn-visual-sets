@@ -330,7 +330,39 @@ select option { background: #111826; color: #f3f6fc; }
 .badge-cat { background: rgba(255, 255, 255, 0.08); color: var(--text); }
 .badge-el { background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.12); color: var(--text); }
 .badge-verified { background: var(--green-soft); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.35); text-transform: none; }
+.badge-approx { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.38); text-transform: none; }
 .badge-warn { background: rgba(251, 191, 36, 0.14); color: var(--warn); border: 1px solid rgba(251, 191, 36, 0.35); text-transform: none; }
+
+.opt-progress {
+  background: var(--bg-elev);
+  border: 1px solid var(--gold-border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+.opt-progress-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: var(--text-soft);
+  margin-bottom: 8px;
+}
+.opt-progress-bar {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.opt-progress-fill {
+  height: 100%;
+  width: 35%;
+  background: linear-gradient(90deg, #38bdf8, #e5b85b);
+  border-radius: 999px;
+  transition: width 0.18s ease;
+}
 
 .build-title { margin: 0; font-size: 1.05rem; font-weight: 700; line-height: 1.25; }
 .build-focus { margin: 3px 0 0; font-size: 0.8rem; color: var(--text-soft); }

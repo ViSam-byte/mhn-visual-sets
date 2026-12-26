@@ -148,6 +148,8 @@ for (const spec of specs) {
     weaponGrade: spec.weaponGrade,
     armorGrade: spec.armorGrade,
     autoDriftsmelt: spec.autoDriftsmelt,
+    maxBnbNodes: 1500,
+    maxBnbMs: 250,
   });
 
   const best = results[0];
@@ -199,6 +201,10 @@ for (const spec of specs) {
       rawSpace: sm.rawSpace,
       paretoSpace: sm.paretoSpace,
       evaluatedCount: sm.evaluatedCount,
+      prunedByBoundCount: sm.prunedByBoundCount,
+      lowerBound: sm.lowerBound,
+      upperBound: sm.upperBound,
+      optimalityGapPct: sm.optimalityGapPct,
     },
     metrics: {
       realDps: ev.realDps.totalDamage,

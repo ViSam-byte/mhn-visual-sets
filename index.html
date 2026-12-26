@@ -112,9 +112,16 @@
           <div class="opt-header-row">
             <div>
               <h2>Professioneller Build-Optimizer</h2>
-              <p class="muted-sm">Analysiert alle 375 offiziellen Rüstungsteile nach realen MHN-Mechaniken für deine gewählte Waffe &amp; dein Zielmonster.</p>
+              <p class="muted-sm">Exaktes Pareto-Dominanz-Pruning + Best-First Branch-and-Bound + verlustfreie globale Driftsmelt-Optimierung über alle 375 Rüstungen.</p>
             </div>
-            <button type="button" id="runOptimizerBtn" class="btn-primary">⚡ Top 3 Builds berechnen</button>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <select id="optSearchBudget" class="sort-select" aria-label="Suchtiefe">
+                <option value="fast">Schnell (~0,5 s)</option>
+                <option value="deep" selected>Gründlich (~2 s)</option>
+                <option value="exact">Tief / Exakt (bis 8 s)</option>
+              </select>
+              <button type="button" id="runOptimizerBtn" class="btn-primary">⚡ Top 3 Builds berechnen</button>
+            </div>
           </div>
 
           <div class="opt-grid">
@@ -234,6 +241,14 @@
               </div>
             </div>
           </details>
+        </div>
+
+        <div id="optProgressBox" class="opt-progress hidden" role="status" aria-live="polite">
+          <div class="opt-progress-top">
+            <span id="optProgressText">Branch-and-Bound Suche läuft…</span>
+            <button type="button" id="cancelOptimizerBtn" class="btn-ghost btn-sm">✕ Stoppen &amp; Bestwert übernehmen</button>
+          </div>
+          <div class="opt-progress-bar"><div class="opt-progress-fill" id="optProgressFill"></div></div>
         </div>
 
         <div id="optimizerResults" class="builds-list" aria-live="polite"></div>

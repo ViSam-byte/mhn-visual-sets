@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mhn-visual-sets-v3';
+const CACHE_NAME = 'mhn-visual-sets-v4';
 const APP_ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const APP_ASSETS = [
   './js/app.js',
   './js/engine.js',
   './js/optimizer.js',
+  './js/optimizer.worker.js',
   './manifest.json',
   './icons/icon-192.svg',
   './icons/icon-512.svg',
