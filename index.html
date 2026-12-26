@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body>
+  <a href="#mainContent" class="skip-link">Zum Hauptinhalt springen</a>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
@@ -42,30 +43,34 @@
       </div>
     </div>
 
-    <nav class="main-tabs" aria-label="Hauptbereiche">
-      <button type="button" class="tab-btn active" data-tab="builds">
-        <span class="tab-icon">⚔️</span>
-        <span>Meta-Sets</span>
-        <span class="tab-pill" id="tabBuildsCount">124</span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="optimizer">
-        <span class="tab-icon">🧮</span>
-        <span>Build-Optimizer</span>
-        <span class="tab-pill pill-accent">PRO</span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="catalog">
-        <span class="tab-icon">🛡️</span>
-        <span>Alle Teile</span>
-        <span class="tab-pill" id="tabCatalogCount">1.150</span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="sources">
-        <span class="tab-icon">✓</span>
-        <span>Quellen &amp; Log</span>
-      </button>
-    </nav>
+    <div class="hscroll-wrap hscroll-tabs" id="mainTabsWrap">
+      <button type="button" class="hscroll-btn hscroll-prev" data-hscroll-prev aria-label="Tabs nach links scrollen" title="Nach links scrollen">‹</button>
+      <nav class="main-tabs" id="mainTabsNav" data-hscroll-list aria-label="Hauptbereiche" role="tablist">
+        <button type="button" class="tab-btn active" data-tab="builds" role="tab" aria-selected="true" tabindex="0">
+          <span class="tab-icon" aria-hidden="true">⚔️</span>
+          <span>Meta-Sets</span>
+          <span class="tab-pill" id="tabBuildsCount">124</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="optimizer" role="tab" aria-selected="false" tabindex="-1">
+          <span class="tab-icon" aria-hidden="true">🧮</span>
+          <span>Build-Optimizer</span>
+          <span class="tab-pill pill-accent">PRO</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="catalog" role="tab" aria-selected="false" tabindex="-1">
+          <span class="tab-icon" aria-hidden="true">🛡️</span>
+          <span>Alle Teile</span>
+          <span class="tab-pill" id="tabCatalogCount">1.150</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="sources" role="tab" aria-selected="false" tabindex="-1">
+          <span class="tab-icon" aria-hidden="true">✓</span>
+          <span>Quellen &amp; Log</span>
+        </button>
+      </nav>
+      <button type="button" class="hscroll-btn hscroll-next" data-hscroll-next aria-label="Tabs nach rechts scrollen" title="Nach rechts scrollen">›</button>
+    </div>
   </header>
 
-  <main class="container">
+  <main class="container" id="mainContent" tabindex="-1">
     <!-- ================= TAB 1: VERIFIED META BUILDS ================= -->
     <section id="view-builds" class="view active">
       <div class="filter-panel">
@@ -87,20 +92,37 @@
             <option value="comfort">Höchster Komfort</option>
             <option value="farm">Bester Teilezerstörer / Farm</option>
           </select>
-          <div class="result-meta" id="buildsResultMeta"></div>
+          <button type="button" id="resetFiltersBtn" class="btn-ghost btn-sm hidden" aria-label="Alle Filter zurücksetzen">↺ Filter zurücksetzen</button>
+          <div class="result-meta" id="buildsResultMeta" aria-live="polite"></div>
         </div>
 
-        <div class="chip-strip-label">Waffenklasse (alle 14)</div>
-        <div class="chip-strip" id="weaponCategoryStrip" role="tablist"></div>
+        <div class="chip-strip-label" id="lblWeaponClass">Waffenklasse (alle 14)</div>
+        <div class="hscroll-wrap" id="weaponCategoryWrap">
+          <button type="button" class="hscroll-btn hscroll-prev" data-hscroll-prev aria-label="Waffenklassen nach links scrollen" title="Nach links scrollen">‹</button>
+          <div class="chip-strip" id="weaponCategoryStrip" data-hscroll-list role="tablist" aria-labelledby="lblWeaponClass"></div>
+          <button type="button" class="hscroll-btn hscroll-next" data-hscroll-next aria-label="Waffenklassen nach rechts scrollen" title="Nach rechts scrollen">›</button>
+        </div>
 
-        <div class="chip-strip-label">Optimierungs-Kategorie (A–I)</div>
-        <div class="chip-strip" id="modeFilterStrip" role="tablist"></div>
+        <div class="chip-strip-label" id="lblModeFilter">Optimierungs-Kategorie (A–I)</div>
+        <div class="hscroll-wrap" id="modeFilterWrap">
+          <button type="button" class="hscroll-btn hscroll-prev" data-hscroll-prev aria-label="Optimierungs-Kategorien nach links scrollen" title="Nach links scrollen">‹</button>
+          <div class="chip-strip" id="modeFilterStrip" data-hscroll-list role="tablist" aria-labelledby="lblModeFilter"></div>
+          <button type="button" class="hscroll-btn hscroll-next" data-hscroll-next aria-label="Optimierungs-Kategorien nach rechts scrollen" title="Nach rechts scrollen">›</button>
+        </div>
 
-        <div class="chip-strip-label">Element / Status</div>
-        <div class="chip-strip" id="elementFilterStrip" role="tablist"></div>
+        <div class="chip-strip-label" id="lblElementFilter">Element / Status</div>
+        <div class="hscroll-wrap" id="elementFilterWrap">
+          <button type="button" class="hscroll-btn hscroll-prev" data-hscroll-prev aria-label="Elemente nach links scrollen" title="Nach links scrollen">‹</button>
+          <div class="chip-strip" id="elementFilterStrip" data-hscroll-list role="tablist" aria-labelledby="lblElementFilter"></div>
+          <button type="button" class="hscroll-btn hscroll-next" data-hscroll-next aria-label="Elemente nach rechts scrollen" title="Nach rechts scrollen">›</button>
+        </div>
 
-        <div class="chip-strip-label">Verifikationsstatus</div>
-        <div class="chip-strip" id="verificationFilterStrip" role="tablist"></div>
+        <div class="chip-strip-label" id="lblVerifFilter">Verifikationsstatus</div>
+        <div class="hscroll-wrap" id="verificationFilterWrap">
+          <button type="button" class="hscroll-btn hscroll-prev" data-hscroll-prev aria-label="Verifikationsstatus nach links scrollen" title="Nach links scrollen">‹</button>
+          <div class="chip-strip" id="verificationFilterStrip" data-hscroll-list role="tablist" aria-labelledby="lblVerifFilter"></div>
+          <button type="button" class="hscroll-btn hscroll-next" data-hscroll-next aria-label="Verifikationsstatus nach rechts scrollen" title="Nach rechts scrollen">›</button>
+        </div>
       </div>
 
       <div id="buildsGlobalSummary" class="global-stats-bar" aria-live="polite"></div>
@@ -144,7 +166,10 @@
 
             <div class="opt-field opt-field-wide">
               <label for="optWeapon">3. Konkrete Waffe (alle 775 verfügbar)</label>
-              <select id="optWeapon"></select>
+              <div class="opt-weapon-row">
+                <input type="search" id="optWeaponSearch" class="opt-search-input" placeholder="Waffe filtern (z. B. Amatsu, Silber, Eis)…" aria-label="Waffenliste im Optimizer filtern" autocomplete="off" />
+                <select id="optWeapon"></select>
+              </div>
               <div id="optWeaponInfo" class="field-hint"></div>
             </div>
 
@@ -332,9 +357,14 @@
         </div>
 
         <div class="info-box">
+          <h3>Automatischer Datenstand &amp; Update-Status</h3>
+          <div id="updateStatusCard" class="sync-log">Lade Datenstand…</div>
+        </div>
+
+        <div class="info-box">
           <h3>Aktualisierungs-Protokoll (Sync-Log)</h3>
           <div id="syncLogContainer" class="sync-log">Lädt…</div>
-          <pre><code>python3 scripts/sync_official_data.py --fetch && node scripts/generate_verified_builds.mjs</code></pre>
+          <pre><code>python3 scripts/sync_official_data.py --fetch --skip-if-unchanged &amp;&amp; node scripts/resume_builds.mjs --workers=8</code></pre>
         </div>
       </div>
     </section>

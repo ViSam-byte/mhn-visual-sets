@@ -1,0 +1,75 @@
+name: Auto-Sync MHN Official Game Data
+
+on:
+  schedule:
+    # Daily at 04:30 UTC (catches new Monster Hunter Now seasons, monsters, weapons & armors automatically)
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Force re-evaluation of all 124 builds even if official catalog hash is unchanged'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mhn-data-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Sync & strictly validate official Monster Hunter Now data
+        id: sync
+        run: |
+          set -o pipefail
+          OUT=$(python3 scripts/sync_official_data.py --fetch --skip-if-unchanged 2>&1 | tee /dev/stderr)
+          if echo "$OUT" | grep -q "SYNC_STATUS=UPDATED"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Re-evaluate & verify all 124 builds with updated catalog
+        if: steps.sync.outputs.changed == 'true' || inputs.force_rebuild == true
+        run: |
+          node scripts/resume_builds.mjs --workers=4 --budget-scale=0.6
+
+      - name: Run full Optimizer, Verification & Sync Pipeline Test Suites (Mandatory Publish Gate)
+        run: |
+          node tests/run_tests.mjs
+          node tests/test_sync_pipeline.mjs
+
+      - name: Commit & push validated updates (triggers GitHub Pages deployment)
+        if: steps.sync.outputs.changed == 'true' || inputs.force_rebuild == true
+        run: |
+          if [ -z "$(git status --porcelain data/)" ]; then
+            echo "No tracked data changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/mhn-catalog.json data/sync-log.json data/meta-builds.json data/phase5-audit-report.json data/checkpoint-index.json
+          DATE_UTC=$(date -u +"%Y-%m-%d")
+          git commit -m "Auto-Sync: Official MHN game data & verified builds (${DATE_UTC})"
+          git pull --rebase origin main
+          git push origin main

@@ -1,9 +1,10 @@
-const CACHE_NAME = 'mhn-visual-sets-v6';
+const CACHE_NAME = 'mhn-visual-sets-v7';
 const APP_ASSETS = [
   './',
   './index.html',
   './css/style.css',
   './js/app.js',
+  './js/hscroll.js',
   './js/engine.js',
   './js/optimizer.js',
   './js/optimizer.worker.js',

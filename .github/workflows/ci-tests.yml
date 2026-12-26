@@ -1,0 +1,48 @@
+name: CI Verification Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check all JavaScript modules
+        run: |
+          node --check js/engine.js
+          node --check js/optimizer.js
+          node --check js/optimizer.worker.js
+          node --check js/verification.js
+          node --check js/checkpoint.js
+          node --check js/hscroll.js
+          node --check js/app.js
+          node --check sw.js
+
+      - name: Run Optimizer, Admissibility, Checkpoint & UI Integrity Tests
+        run: node tests/run_tests.mjs
+
+      - name: Run Data Sync Validation, Idempotency & New-Content Integration Tests
+        run: node tests/test_sync_pipeline.mjs

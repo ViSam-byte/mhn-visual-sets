@@ -18,6 +18,7 @@ import {
   computeConfigHash,
   validateCheckpoint,
 } from './checkpoint.js';
+import { initHorizontalNav } from './hscroll.js';
 
 const SLOT_LABELS = {
   WEAPON: { de: 'Waffe', en: 'Weapon' },
@@ -85,6 +86,8 @@ const state = {
   optInterimResults: null,
   optCheckpoint: null,
   optRunning: false,
+  optWeaponQuery: '',
+  hscrollControllers: [],
   // Compare tray (up to 3 build snapshots)
   compareList: [],
   // Catalog filters
@@ -199,7 +202,7 @@ function renderGearTile({ type, item, slotLabel, isWeapon = false }) {
         ${monster?.iconUrl ? `<img class="monster-mini" src="${esc(monster.iconUrl)}" alt="${esc(monsterName)}" loading="lazy" />` : ''}
       </div>
       <div class="tile-visual">
-        <img src="${esc(imgUrl)}" alt="${esc(names.primary)}" loading="lazy" />
+        <img src="${esc(imgUrl)}" alt="${esc(names.primary)}" loading="lazy" decoding="async" />
       </div>
       <div class="tile-name">${esc(names.primary)}</div>
       ${names.secondary ? `<div class="tile-name-alt">${esc(names.secondary)}</div>` : ''}
@@ -365,6 +368,30 @@ function renderBuildCard(b, opts = {}) {
   `;
 }
 
+function initAllHorizontalNavs() {
+  for (const ctrl of state.hscrollControllers) ctrl.destroy();
+  state.hscrollControllers = [];
+  for (const id of ['mainTabsWrap', 'weaponCategoryWrap', 'modeFilterWrap', 'elementFilterWrap', 'verificationFilterWrap']) {
+    const el = document.getElementById(id);
+    if (el) state.hscrollControllers.push(initHorizontalNav(el, { itemSelector: 'button.chip, button.tab-btn' }));
+  }
+}
+
+function updateAllHorizontalNavs() {
+  for (const ctrl of state.hscrollControllers) ctrl.update();
+}
+
+function syncStripSelection(stripId, dataAttr, activeValue) {
+  const strip = document.getElementById(stripId);
+  if (!strip) return;
+  strip.querySelectorAll('button.chip').forEach((btn) => {
+    const isSel = btn.dataset[dataAttr] === activeValue;
+    btn.classList.toggle('active', isSel);
+    btn.setAttribute('aria-selected', String(isSel));
+    btn.setAttribute('tabindex', isSel ? '0' : '-1');
+  });
+}
+
 // ==================== TAB 1: META-SETS ====================
 function renderWeaponCategoryStrip() {
   const strip = document.getElementById('weaponCategoryStrip');
@@ -381,14 +408,20 @@ function renderWeaponCategoryStrip() {
     })),
   ];
 
+  const prevScroll = strip.scrollLeft;
   strip.innerHTML = items
-    .map((c) => `
-      <button type="button" class="chip ${state.weaponCategory === c.id ? 'active' : ''}" data-cat="${esc(c.id)}">
-        <span>${esc(c.label)}</span>
-        <span class="chip-count">${c.count}</span>
-      </button>
-    `)
+    .map((c) => {
+      const isAct = state.weaponCategory === c.id;
+      return `
+        <button type="button" class="chip ${isAct ? 'active' : ''}" data-cat="${esc(c.id)}" role="tab" aria-selected="${isAct}" tabindex="${isAct ? '0' : '-1'}">
+          <span>${esc(c.label)}</span>
+          <span class="chip-count">${c.count}</span>
+        </button>
+      `;
+    })
     .join('');
+  strip.scrollLeft = prevScroll;
+  updateAllHorizontalNavs();
 }
 
 function renderModeFilterStrip() {
@@ -405,30 +438,40 @@ function renderModeFilterStrip() {
     })),
   ];
 
+  const prevScroll = strip.scrollLeft;
   strip.innerHTML = items
-    .map((m) => `
-      <button type="button" class="chip ${state.modeFilter === m.id ? 'active' : ''}" data-mode="${esc(m.id)}">
-        <span>${esc(m.label)}</span>
-        <span class="chip-count">${m.count}</span>
-      </button>
-    `)
+    .map((m) => {
+      const isAct = state.modeFilter === m.id;
+      return `
+        <button type="button" class="chip ${isAct ? 'active' : ''}" data-mode="${esc(m.id)}" role="tab" aria-selected="${isAct}" tabindex="${isAct ? '0' : '-1'}">
+          <span>${esc(m.label)}</span>
+          <span class="chip-count">${m.count}</span>
+        </button>
+      `;
+    })
     .join('');
+  strip.scrollLeft = prevScroll;
+  updateAllHorizontalNavs();
 }
 
 function renderElementFilterStrip() {
   const strip = document.getElementById('elementFilterStrip');
   const order = ['ALL', 'FIRE', 'WATER', 'THUNDER', 'ICE', 'DRAGON', 'BLAST', 'POISON', 'PARALYSIS', 'NO_ELEMENT'];
+  const prevScroll = strip.scrollLeft;
   strip.innerHTML = order
     .map((el) => {
       const m = ELEMENT_META[el];
+      const isAct = state.elementFilter === el;
       return `
-        <button type="button" class="chip ${state.elementFilter === el ? 'active' : ''}" data-el="${esc(el)}">
-          ${el !== 'ALL' ? `<span class="el-dot" style="background:${m.color}"></span>` : ''}
+        <button type="button" class="chip ${isAct ? 'active' : ''}" data-el="${esc(el)}" role="tab" aria-selected="${isAct}" tabindex="${isAct ? '0' : '-1'}">
+          ${el !== 'ALL' ? `<span class="el-dot" style="background:${m.color}" aria-hidden="true"></span>` : ''}
           <span>${esc(state.lang === 'en' ? m.en : m.de)}</span>
         </button>
       `;
     })
     .join('');
+  strip.scrollLeft = prevScroll;
+  updateAllHorizontalNavs();
 }
 
 function renderVerificationFilterStrip() {
@@ -449,14 +492,20 @@ function renderVerificationFilterStrip() {
         count: counts[st] || 0,
       })),
   ];
+  const prevScroll = strip.scrollLeft;
   strip.innerHTML = items
-    .map((x) => `
-      <button type="button" class="chip ${state.verificationFilter === x.id ? 'active' : ''}" data-ver="${esc(x.id)}">
-        <span>${esc(x.label)}</span>
-        <span class="chip-count">${x.count}</span>
-      </button>
-    `)
+    .map((x) => {
+      const isAct = state.verificationFilter === x.id;
+      return `
+        <button type="button" class="chip ${isAct ? 'active' : ''}" data-ver="${esc(x.id)}" role="tab" aria-selected="${isAct}" tabindex="${isAct ? '0' : '-1'}">
+          <span>${esc(x.label)}</span>
+          <span class="chip-count">${x.count}</span>
+        </button>
+      `;
+    })
     .join('');
+  strip.scrollLeft = prevScroll;
+  updateAllHorizontalNavs();
 }
 
 function matchesBuildQuery(build, q) {
@@ -552,6 +601,16 @@ function renderBuilds() {
   else if (state.buildSort === 'comfort') filtered = [...filtered].sort((a, b) => (b.metrics?.comfortScore || 0) - (a.metrics?.comfortScore || 0));
   else if (state.buildSort === 'farm') filtered = [...filtered].sort((a, b) => (b.metrics?.farmScore || 0) - (a.metrics?.farmScore || 0));
 
+  const hasAnyFilter =
+    state.onlyFavs ||
+    state.weaponCategory !== 'ALL' ||
+    state.modeFilter !== 'ALL' ||
+    state.elementFilter !== 'ALL' ||
+    state.verificationFilter !== 'ALL' ||
+    Boolean(q);
+  const resetBtn = document.getElementById('resetFiltersBtn');
+  if (resetBtn) resetBtn.classList.toggle('hidden', !hasAnyFilter);
+
   document.getElementById('buildsResultMeta').textContent =
     state.lang === 'en'
       ? `${filtered.length} of ${state.builds.length} Verified Sets`
@@ -621,8 +680,14 @@ function initOptimizerControls() {
 function populateOptimizerWeapons() {
   const wSel = document.getElementById('optWeapon');
   const targetM = state.optMonster ? state.catalog.monsters[state.optMonster] : null;
+  const q = (state.optWeaponQuery || '').trim().toLowerCase();
   const list = Object.values(state.catalog.weapons)
-    .filter((w) => w.category === state.optCategory)
+    .filter((w) => {
+      if (w.category !== state.optCategory) return false;
+      if (!q) return true;
+      const hay = [w.nameDe, w.nameEn, w.forgeNameDe, w.forgeNameEn, getElementLabel(w.element), getMonsterName(w.monsterId)].join(' ').toLowerCase();
+      return hay.includes(q);
+    })
     .sort((a, b) => {
       const aWeak = targetM && targetM.weakness.includes(a.element) ? 1 : 0;
       const bWeak = targetM && targetM.weakness.includes(b.element) ? 1 : 0;
@@ -630,14 +695,16 @@ function populateOptimizerWeapons() {
       return (b.attack + b.elementAttack) - (a.attack + a.elementAttack);
     });
 
-  wSel.innerHTML = list
-    .map((w) => {
-      const elLbl = getElementLabel(w.element);
-      const star = targetM && targetM.weakness.includes(w.element) ? '★ ' : '';
-      const name = state.lang === 'en' ? w.nameEn : w.nameDe;
-      return `<option value="${esc(w.id)}">${star}${esc(name)} [${esc(elLbl)} · ATK ${w.attack}${w.elementAttack ? ` + ${w.elementAttack}` : ''} · ${w.critical}%]</option>`;
-    })
-    .join('');
+  wSel.innerHTML = list.length
+    ? list
+        .map((w) => {
+          const elLbl = getElementLabel(w.element);
+          const star = targetM && targetM.weakness.includes(w.element) ? '★ ' : '';
+          const name = state.lang === 'en' ? w.nameEn : w.nameDe;
+          return `<option value="${esc(w.id)}">${star}${esc(name)} [${esc(elLbl)} · ATK ${w.attack}${w.elementAttack ? ` + ${w.elementAttack}` : ''} · ${w.critical}%]</option>`;
+        })
+        .join('')
+    : `<option value="">Keine passenden Waffen gefunden</option>`;
 
   if (list.some((w) => w.id === state.optWeapon)) {
     wSel.value = state.optWeapon;
@@ -1476,6 +1543,25 @@ function renderSources() {
     `;
   }
 
+  const updBox = document.getElementById('updateStatusCard');
+  if (updBox && state.catalog?.meta) {
+    const m = state.catalog.meta;
+    const latest = state.syncLog[0] || null;
+    const diff = latest?.diff || {};
+    const addedTotal = (diff.weaponsAdded?.length || 0) + (diff.armorsAdded?.length || 0) + (diff.monstersAdded?.length || 0) + (diff.skillsAdded?.length || 0);
+    const updatedTotal = (diff.weaponsUpdated?.length || 0) + (diff.armorsUpdated?.length || 0) + (diff.monstersUpdated?.length || 0) + (diff.skillsUpdated?.length || 0);
+    updBox.innerHTML = `
+      <div class="sync-entry">
+        <strong>Letzter erfolgreicher Sync:</strong> ${esc(latest?.timestamp || m.updatedAt || '—')} ·
+        <strong>Katalog-Stand:</strong> ${esc(m.updatedAt || '—')} ·
+        <strong>Validierung:</strong> <span style="color:var(--green);font-weight:700">${esc(m.validationStatus || 'PASSED')}</span><br/>
+        <strong>Bestand:</strong> ${fmtNum(m.weaponCount)} Waffen · ${fmtNum(m.armorCount)} Rüstungen · ${fmtNum(m.monsterCount)} Monster · ${fmtNum(m.skillCount)} Skills · ${fmtNum((state.catalog.driftsmeltPool || []).length)} Driftsmelt-Skills<br/>
+        <strong>Letztes erkanntes Update:</strong> +${addedTotal} neue Einträge, ${updatedTotal} geänderte Einträge ·
+        <strong>Automatischer Zeitplan:</strong> Täglich 04:30 UTC + manuell via GitHub Actions (<code>auto-sync-data.yml</code>)
+      </div>
+    `;
+  }
+
   const logBox = document.getElementById('syncLogContainer');
   if (!state.syncLog.length) {
     logBox.textContent = 'Noch kein Sync-Protokoll vorhanden.';
@@ -1495,13 +1581,20 @@ function renderSources() {
 // ==================== TAB SWITCHING ====================
 function switchTab(tabName) {
   state.tab = tabName;
-  document.querySelectorAll('.tab-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tabName));
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const isAct = btn.dataset.tab === tabName;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', String(isAct));
+    btn.setAttribute('tabindex', isAct ? '0' : '-1');
+  });
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tabName}`));
   if (tabName === 'catalog') {
     populateCatalogFilters();
     renderCatalog();
   } else if (tabName === 'optimizer' && !state.optLastResults.length) {
     runOptimizerUI();
+  } else if (tabName === 'builds') {
+    updateAllHorizontalNavs();
   }
 }
 
@@ -1579,7 +1672,7 @@ function bindEvents() {
     const chip = e.target.closest('[data-cat]');
     if (!chip) return;
     state.weaponCategory = chip.dataset.cat;
-    renderWeaponCategoryStrip();
+    syncStripSelection('weaponCategoryStrip', 'cat', state.weaponCategory);
     renderBuilds();
   });
 
@@ -1587,7 +1680,7 @@ function bindEvents() {
     const chip = e.target.closest('[data-mode]');
     if (!chip) return;
     state.modeFilter = chip.dataset.mode;
-    renderModeFilterStrip();
+    syncStripSelection('modeFilterStrip', 'mode', state.modeFilter);
     renderBuilds();
   });
 
@@ -1595,7 +1688,7 @@ function bindEvents() {
     const chip = e.target.closest('[data-el]');
     if (!chip) return;
     state.elementFilter = chip.dataset.el;
-    renderElementFilterStrip();
+    syncStripSelection('elementFilterStrip', 'el', state.elementFilter);
     renderBuilds();
   });
 
@@ -1603,8 +1696,31 @@ function bindEvents() {
     const chip = e.target.closest('[data-ver]');
     if (!chip) return;
     state.verificationFilter = chip.dataset.ver;
-    renderVerificationFilterStrip();
+    syncStripSelection('verificationFilterStrip', 'ver', state.verificationFilter);
     renderBuilds();
+  });
+
+  document.getElementById('resetFiltersBtn')?.addEventListener('click', () => {
+    state.onlyFavs = false;
+    state.weaponCategory = 'ALL';
+    state.modeFilter = 'ALL';
+    state.elementFilter = 'ALL';
+    state.verificationFilter = 'ALL';
+    state.buildQuery = '';
+    const bs = document.getElementById('buildSearch');
+    if (bs) bs.value = '';
+    document.getElementById('clearBuildSearch')?.classList.add('hidden');
+    syncHeaderControls();
+    syncStripSelection('weaponCategoryStrip', 'cat', 'ALL');
+    syncStripSelection('modeFilterStrip', 'mode', 'ALL');
+    syncStripSelection('elementFilterStrip', 'el', 'ALL');
+    syncStripSelection('verificationFilterStrip', 'ver', 'ALL');
+    renderBuilds();
+  });
+
+  document.getElementById('optWeaponSearch')?.addEventListener('input', (e) => {
+    state.optWeaponQuery = e.target.value;
+    populateOptimizerWeapons();
   });
 
   const buildSearch = document.getElementById('buildSearch');
@@ -1775,6 +1891,7 @@ async function init() {
     renderModeFilterStrip();
     renderElementFilterStrip();
     renderVerificationFilterStrip();
+    initAllHorizontalNavs();
     renderGlobalSummaryBar();
     renderBuilds();
     initOptimizerControls();
