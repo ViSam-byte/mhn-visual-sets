@@ -515,8 +515,19 @@ try {
 } finally {
   if (cdp) cdp.close();
   chrome.kill('SIGTERM');
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try { chrome.kill('SIGKILL'); } catch {}
+      resolve();
+    }, 1500);
+    chrome.once('exit', () => { clearTimeout(timer); resolve(); });
+  });
   server.close();
-  fs.rmSync(userDataDir, { recursive: true, force: true });
+  try {
+    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    // Ignore transient OS temp-dir lock after browser exit
+  }
 }
 
 console.log(`\n========================================`);
